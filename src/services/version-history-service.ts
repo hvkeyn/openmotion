@@ -22,6 +22,7 @@ import { projects } from '../db/schema/projects.ts';
 import { projectChannel } from '../infra/redis.ts';
 import { workspaceBlobKey } from '../infra/storage.ts';
 import { computeProjectRevision, isSha256Hex, isTextProjectPath, isUuid } from '../../shared/project-validation.ts';
+import { versionChangeSet, type VersionChangeSet, type VersionFileFingerprint } from '../../shared/version-changes.ts';
 import {
   computePreviewImpact,
   createWriteToken,
@@ -55,6 +56,12 @@ export interface ProjectVersionSummary {
   readonly revision: string;
   readonly source: ProjectVersionSource;
   readonly summary: string;
+  /** The user messages the version answers, verbatim and in order, when the caller supplied them. */
+  readonly prompts?: string[];
+  /** The Agent model that produced the version, when the caller supplied it. */
+  readonly model?: string;
+  /** What changed against the previous stored version; null when there is no predecessor to compare. */
+  readonly changes: VersionChangeSet | null;
   readonly requestId: string | null;
   readonly restoredFromVersionId: string | null;
   readonly pinned: boolean;
@@ -241,18 +248,55 @@ export class VersionHistoryService {
 
     const hasMore = rows.length > limit;
     const page = hasMore ? rows.slice(0, limit) : rows;
-    const versions: ProjectVersionSummary[] = page.map((row) => ({
-      versionId: row.id,
-      versionNumber: row.versionNumber,
-      revision: row.revision.trim(),
-      source: row.source,
-      summary: row.summary,
-      requestId: row.requestId ?? null,
-      restoredFromVersionId: row.restoredFromVersionId ?? null,
-      pinned: row.pinned,
-      current: project.currentVersionId === row.id,
-      createdAt: row.createdAt.toISOString(),
-    }));
+    // A change manifest compares a version with the stored version before it. The page carries
+    // all but the last comparison; one older row supplies the tail of the page.
+    const olderRows = page.length > 0
+      ? await this.db
+          .select({ id: projectVersions.id })
+          .from(projectVersions)
+          .where(and(
+            eq(projectVersions.workspaceId, ctx.workspaceId),
+            eq(projectVersions.projectId, project.id),
+            lt(projectVersions.versionNumber, page[page.length - 1].versionNumber),
+          ))
+          .orderBy(desc(projectVersions.versionNumber))
+          .limit(1)
+      : [];
+    const contextIds = [...page.map((row) => row.id), ...olderRows.map((row) => row.id)];
+    const fileRows = contextIds.length > 0
+      ? await this.db
+          .select({ versionId: projectVersionFiles.versionId, path: projectVersionFiles.path, sha256: projectVersionFiles.sha256 })
+          .from(projectVersionFiles)
+          .where(inArray(projectVersionFiles.versionId, contextIds))
+      : [];
+    const filesByVersion = new Map<string, VersionFileFingerprint[]>();
+    for (const file of fileRows) {
+      const list = filesByVersion.get(file.versionId) ?? [];
+      list.push({ path: file.path, sha256: file.sha256.trim() });
+      filesByVersion.set(file.versionId, list);
+    }
+    const previousByVersion = new Map<string, string | null>();
+    for (let index = 0; index < page.length; index++) {
+      previousByVersion.set(page[index].id, page[index + 1]?.id ?? olderRows[0]?.id ?? null);
+    }
+    const versions: ProjectVersionSummary[] = page.map((row) => {
+      const previous = previousByVersion.get(row.id) ?? null;
+      return {
+        versionId: row.id,
+        versionNumber: row.versionNumber,
+        revision: row.revision.trim(),
+        source: row.source,
+        summary: row.summary,
+        ...(row.prompts?.length ? { prompts: row.prompts } : {}),
+        ...(row.model ? { model: row.model } : {}),
+        changes: previous ? versionChangeSet(filesByVersion.get(previous) ?? [], filesByVersion.get(row.id) ?? []) : null,
+        requestId: row.requestId ?? null,
+        restoredFromVersionId: row.restoredFromVersionId ?? null,
+        pinned: row.pinned,
+        current: project.currentVersionId === row.id,
+        createdAt: row.createdAt.toISOString(),
+      };
+    });
 
     return {
       projectId: project.id,

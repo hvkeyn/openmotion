@@ -70,6 +70,10 @@ export const projectVersions = pgTable(
     revision: char('revision', { length: 64 }).notNull(),
     source: varchar('source', { length: 32 }).$type<ProjectVersionSource>().notNull(),
     summary: varchar('summary', { length: 256 }).notNull(),
+    /** The user messages this version answers, verbatim and in order. */
+    prompts: jsonb('prompts').$type<string[]>(),
+    /** The Agent model id that produced the version, when the caller supplied one. */
+    model: varchar('model', { length: 120 }),
     requestId: varchar('request_id', { length: 128 }),
     restoredFromVersionId: uuid('restored_from_version_id').references(
       (): AnyPgColumn => projectVersions.id,

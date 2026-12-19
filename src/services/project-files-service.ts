@@ -127,6 +127,9 @@ export interface CommitProjectFilesInput {
   readonly origin?: 'studio' | 'mcp' | 'agent' | 'import' | 'system';
   readonly source?: ProjectVersionSource;
   readonly summary?: string;
+  /** The user's messages for this version, verbatim, and the model that answered them. */
+  readonly prompts?: string[];
+  readonly model?: string;
   readonly actorKind?: HistoryActorKind;
   readonly actorName?: string;
   readonly windowId?: string | null;
@@ -1599,6 +1602,8 @@ export class ProjectFilesService {
               revision: nextRevision,
               source: effectiveSource,
               summary,
+              ...(input.prompts?.length ? { prompts: input.prompts } : {}),
+              ...(input.model ? { model: input.model } : {}),
               requestId: input.requestId ?? null,
               pinned: false,
               createdAt: now,

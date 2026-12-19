@@ -207,6 +207,8 @@ A project inventory can include `localEditCli.url` and its SHA-256 digest. The m
 
 所有写入都需要 projectId、requestId、expectedRevision 和 expectedVersionId。批量保存文本时传 files=[{path,content}]，可附 requirements 和 summary。只保存宿主已生成的文本，不启动第二个创作 Agent。requirements 存在工程受版本管理的元数据中，与文件一起提交。
 
+可选 summary、prompts、model 记录在这次保存创建的那个内容版本上，files、edit、textEdits 三种保存方式都适用。summary（≤300 字符）是版本标题，用观众的措辞说明这次改成了什么，例如“镜头推近产品名”而不是“scale 1.3 keyframe”；省略时取 prompts 第一条（折叠空白后截断），两者都没有时由服务自动生成标题。prompts 是触发这次保存的用户消息，按顺序逐条原文照录（1–10 条，每条 ≤4000 字符），不做转述，凭据写 [REDACTED]。model（≤120 字符）是 Agent 运行时的模型 ID，只作版本归属，不是能力声明；任一取值不符返回 INVALID_ARGUMENT（applied=false）。无内容变化时不创建版本，这些字段不会写入。
+
 返回 projectId、version、revision、changed、changedFiles、previewSync。无内容变化返回 changed=false，不造空版本。Studio 已打开时返回 file_watcher_notified，这不是已观测到每个画面刷新完成的证明。路径/类型/体积/并发失败时拒绝或回滚整批；恢复冲突保留现场并阻塞覆盖。
 
 ### openmotion_export_request
@@ -219,7 +221,9 @@ action=record_review 要求 projectId/requestId/jobId/review；只能对本项�
 
 ### openmotion_list_versions
 
-必填 projectId，可选 cursor。返回 currentVersionId/currentVersionNumber、versions、pageSize=5、hasMore、nextCursor。每条有 versionId、versionNumber、createdAt、source、summary、revision、restorable/unavailableFiles；filePaths 是完整文件路径清单，不等同精确逐行 diff。首次读取建立现有工程基线；仅实际内容变化产生后续 vN。
+必填 projectId，可选 cursor。返回 projectId、revision、currentVersionId、currentVersionNumber、versions 与 nextCursor（每页 5 条）。每条有 versionId、versionNumber、revision、source、summary、prompts、model、changes、requestId、restoredFromVersionId、pinned、current 与 createdAt。summary/prompts/model 是保存时记下的版本标题、用户原话和模型归属；由 Studio 或恢复创建、未提供这些字段的版本没有 prompts/model。
+
+changes 是根据已保存快照推导的变更清单：{files:[{path,status}], media:[{path,status}], truncated?}。按路径与内容哈希和上一个已保存版本比较，status 为 added/modified/deleted，assets/ 下的路径计入 media，每个列表最多 100 条（超出时 truncated=true）；没有更早版本可比较时为 null。它不等同逐行 diff，也不包含逐元素信息。首次读取建立现有工程基线；仅实际内容变化产生后续 vN。
 
 Availability is checked against the current native and retained blob contents, including SHA-256 verification. Missing, unreadable or corrupt files set `restorable=false` and appear in `unavailableFiles` by project-relative path. Restoring the original blob bytes makes the version available again; capture-time flags are not authoritative.
 

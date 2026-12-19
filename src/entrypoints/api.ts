@@ -54,6 +54,7 @@ import {
 } from '../../shared/integration.ts';
 import { loadLibrarySkills, skillNextStep } from '../../shared/library-skill-catalog.ts';
 import { cloudPhase1Tools, phase1McpCapabilities } from '../../shared/phase1-tools.ts';
+import { validateVersionModel, validateVersionPrompts, validateVersionSummary, versionTitle } from '../../shared/version-changes.ts';
 import { MAX_GENERATION_PROMPT_LENGTH } from '../../shared/asset-limits.ts';
 import { cloudProjectArchiveDownloadInstructions } from '../../shared/project-archive.ts';
 import { isUuid, validateStableRequestId } from '../../shared/project-validation.ts';
@@ -1667,6 +1668,17 @@ function createMcpDomainPorts(deps: {
         const expectedRevision = String(args.expectedRevision ?? '');
         const expectedVersionId = String(args.expectedVersionId ?? '');
         const ops: ProjectFileOp[] = [];
+        // Version provenance: the user's own words for this save, the model that answered, and a
+        // title for the version (the first prompt when the caller gave no summary).
+        let provenance: { summary?: string; prompts?: string[]; model?: string };
+        try {
+          const prompts = validateVersionPrompts(args.prompts);
+          const summary = validateVersionSummary(args.summary) ?? versionTitle(prompts);
+          const model = validateVersionModel(args.model);
+          provenance = { ...(summary ? { summary } : {}), ...(prompts?.length ? { prompts } : {}), ...(model ? { model } : {}) };
+        } catch (error) {
+          throw new CloudError('INVALID_ARGUMENT', error instanceof Error ? error.message : String(error), { status: 400, applied: false });
+        }
 
         const prepared = args.textEdits !== undefined;
         if ((prepared || args.edit !== undefined) && ((prepared && args.edit !== undefined) ||
@@ -1714,10 +1726,10 @@ function createMcpDomainPorts(deps: {
         let committed = null;
         if (prepared) {
           committed = await deps.files.commitTextEdits(auth, projectId, args.textEdits,
-            { source: 'agent', requestId, observedProject: { expectedRevision, expectedVersionId } });
+            { source: 'agent', requestId, observedProject: { expectedRevision, expectedVersionId }, ...provenance });
         } else if (args.edit !== undefined) {
           committed = await commitProjectEdit(deps.files, auth, projectId, args.edit, requestId,
-            { source: 'agent', expectedRevision, expectedVersionId });
+            { source: 'agent', expectedRevision, expectedVersionId }, provenance);
         } else if (ops.length > 0 || args.requirements !== undefined || args.namingLanguage !== undefined) {
           committed = await deps.files.commitChanges(auth, {
             projectId,
@@ -1727,7 +1739,8 @@ function createMcpDomainPorts(deps: {
             requestId,
             idempotencyScope: 'phase1:motion_edit_project',
             source: 'agent',
-            summary: typeof args.summary === 'string' ? args.summary : ops.length ? undefined : 'Updated project settings',
+            summary: provenance.summary ?? (ops.length ? undefined : 'Updated project settings'),
+            ...provenance,
             actorKind: 'agent',
             projectUpdates: {
               ...(typeof args.requirements === 'string' ? { requirements: args.requirements } : {}),

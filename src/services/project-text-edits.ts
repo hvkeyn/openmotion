@@ -35,6 +35,8 @@ export interface TextEditIdentity {
   requestId: string; writeToken?: string; source: 'studio'|'agent';
   // Semantic MCP requests retain their original identity before generating bytes.
   command?: {scope: string; hash: string; result: Record<string, unknown>};
+  /** Version provenance the MCP caller supplied for this save (Studio adapters omit it). */
+  summary?: string; prompts?: string[]; model?: string;
 }
 
 /** Called inside the existing project lock, after receipt replay and all file preconditions. */
@@ -160,7 +162,8 @@ export async function commitTextEdits(files: ProjectFilesService, db: Database, 
     orderedEvents: identity.events,
     ...(identity.source === 'agent' && { actorKind: 'agent' }),
     commandReceipt: {inputHash: hash, result: identity.command?.result ?? {}},
-    summary: input.label, writeToken: identity.writeToken, ops, textRevisions: revisions,
+    summary: identity.summary ?? input.label, writeToken: identity.writeToken, ops, textRevisions: revisions,
+    ...(identity.prompts?.length ? {prompts: identity.prompts} : {}), ...(identity.model ? {model: identity.model} : {}),
     undoGroup: input.undoGroup && `${ctx.userId}:${input.undoGroup}`,
     filePreconditions: [...guards].map(([path, expected]) => expected === null ? {path, ifNoneMatch: '*'} : {path, ifMatch: expected}),
   });

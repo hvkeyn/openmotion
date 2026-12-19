@@ -91,6 +91,16 @@ For read-only source diagnostics such as lint/timeline/info, or upstream capabil
 
 `openmotion_list_versions({projectId})` returns five content versions per page, not five individual-file saves. A version includes source, styles, timing/effects and local resources. `openmotion_restore_version` requires target versionId and the current expectedRevision/expectedVersionId. Restoring v3 at v5 creates v6; v4/v5 remain. Missing historical resources cause an explicit error before source changes.
 
+### Save discipline and version records
+
+Save once per finished user request, not per micro-edit, and pass `summary`, `prompts` and `model` with that `openmotion_edit_project` save.
+
+- `summary` is one line for a person watching the result ("tightens the intro and quiets the music"), never implementation wording such as "scale 1.3 keyframe". With no summary, the first prompt becomes the version title.
+- `prompts` copies each user message exactly and in order, never your paraphrase; write `[REDACTED]` instead of any credential.
+- `model` is the model id you run as.
+- `openmotion_list_versions` returns each Agent-saved version's `prompts`, `model` and a derived `changes` manifest of added, modified or deleted source files and media (`assets/`). The manifest is computed from stored snapshots: do not retype it, and do not read it as a line-by-line diff.
+- Restoring with `openmotion_restore_version` creates a new version; describe it that way, and confirm with the user before restoring when they have not asked.
+
 Only when the scope includes export/final delivery, use `openmotion_export_request({projectId,requestId,versionId,expectedRevision,audio})`. Use the currentVersionId from project details as versionId. The service freezes local files/media, lints, renders MP4 and verifies the real file with FFmpeg/ffprobe. Poll `openmotion_get_project({projectId,exportJobId:jobId})`; only completed with a passed verification is technical success. External URLs remain external dependencies. A later edit cannot change the frozen snapshot.
 
 `openmotion_export_cancel({projectId,requestId,jobId})` returns cancelling until the owned process exits; cancelled is terminal. Completed jobs stay completed. Stopping a host conversation does not automatically cancel a background job.

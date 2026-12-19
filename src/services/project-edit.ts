@@ -94,7 +94,13 @@ function onNewBase(command: CompositionEdit): CompositionEdit | undefined {
 }
 
 export async function commitProjectEdit(files: ProjectFilesService, auth: AuthContext, projectId: string,
-  input: unknown, requestId: string, guard: EditGuard) {
+  input: unknown, requestId: string, guard: EditGuard,
+  version?: { summary?: string; prompts?: string[]; model?: string }) {
+  const provenance = {
+    ...(version?.summary ? { summary: version.summary } : {}),
+    ...(version?.prompts?.length ? { prompts: version.prompts } : {}),
+    ...(version?.model ? { model: version.model } : {}),
+  };
   requireProgrammaticEdit(auth);
   validateEdit(input);
   if (!requestId || requestId.length > 100 ||
@@ -188,7 +194,7 @@ export async function commitProjectEdit(files: ProjectFilesService, auth: AuthCo
       // A no-op still guards its read set and obtains an idempotent receipt.
       if (edits.length) {
         return files.commitTextEdits(auth, projectId, {files: edits, dependencies: Object.fromEntries(versions), undoGroup,
-          label: labels.size === 1 ? [...labels][0] : 'Edit project'}, {source: guard.source, requestId,
+          label: labels.size === 1 ? [...labels][0] : 'Edit project'}, {...provenance, source: guard.source, requestId,
           writeToken: guard.source === 'studio' ? guard.writeToken : undefined, command: {scope, hash, result: {rebased: false}}});
       }
     }
@@ -198,7 +204,7 @@ export async function commitProjectEdit(files: ProjectFilesService, auth: AuthCo
         stampHfIds: /\.html?$/i.test(path) })),
       filePreconditions: Array.from(versions, ([path, version]) => version === null
         ? { path, ifNoneMatch: '*' as const } : { path, ifMatch: version }),
-      source: guard.source, summary: labels.size === 1 ? [...labels][0] : 'Edit project',
+      source: guard.source, summary: version?.summary ?? (labels.size === 1 ? [...labels][0] : 'Edit project'), ...provenance,
       ...(guard.source === 'studio' ? { writeToken: guard.writeToken, windowId: guard.windowId } :
         { actorKind: 'agent', ...(!canRebase && !files.textPatchWrites && { expectedRevision: guard.expectedRevision, expectedVersionId: guard.expectedVersionId }) }),
     });

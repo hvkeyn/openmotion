@@ -103,7 +103,7 @@
     "Generate media with your configured models. Results save automatically to local Assets and keep their project files. Retry failed saving without generating again.": "用已配置的模型生成图片、视频、音乐和配音，结果自动保存到本机资产库，同时保留项目文件。保存失败时可重试保存，无需重新生成。",
     "Import local images, video, audio and font files. Keep selected fonts and their licenses with the editable project.": "把本地图片、视频、音频和字体导入工程；选用的字体及许可证随可编辑工程保留。",
     "Preview and refine your Agent’s work in Studio, or ask the Agent to keep editing the same project.": "在 Studio 预览和调整 Agent 的作品，也可以让 Agent 接着修改同一工程。",
-    "Browse saved versions and restore an earlier direction as a new version. Keep the history while you refine the result.": "查看保存的版本，把之前的创作方向恢复为新版本，在保留历史的基础上继续打磨。",
+    "A version saved by an Agent records the prompts it answers and the Agent model, plus a derived list of changed source files and media. Browse versions and restore an earlier direction as a new version; later history stays intact.": "Agent 保存的版本会记录它回应的 prompt 和使用的模型，以及由已保存快照推导出的改动清单：变更的源文件与素材。浏览版本，把之前的创作方向恢复为新版本，后续历史保持不变。",
     "Export the chosen project version to MP4 and follow its progress. Keep both the finished video and the editable project.": "将选定版本导出为 MP4，跟踪进度；成片和可编辑工程都能保留。",
     "The workspace behind your Agent": "Agent 创作，工作区沉淀",
     "Your Agent creates and edits through MCP. OpenMotion keeps the project, source files and assets together so each result can become the next starting point.": "Agent 通过 MCP 创作与剪辑；OpenMotion 保存工程、源文件和素材，让每次创作都能继续修改、积累与复用。",

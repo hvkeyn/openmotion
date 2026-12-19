@@ -16,6 +16,16 @@
 
 Before the first content write and after the saved batch, apply the [continuing-edit preview rules](native.md#continuing-edits). Confirm the latest version and live content before recording display evidence. Only an explicit show-now request permits switching back for this turn. Explicit background requests take precedence.
 
+## 保存时机与版本记录
+
+每个完成的用户请求保存一次，不为每个微调单独存版；调用 `openmotion_edit_project` 时一并给出 `summary`、`prompts` 和 `model`。
+
+- `summary` 是给看结果的人看的一行，例如“收紧开头并压低音乐”，不用实现语（如“scale 1.3 关键帧”）；不填时取第一条 prompt 作版本标题。
+- `prompts` 按顺序逐字复制用户的每条消息，不要写自己的转述；凭据一律写 `[REDACTED]`。
+- `model` 填你当前运行的模型 id。
+- `openmotion_list_versions` 会返回 Agent 保存的版本的 `prompts`、`model`，以及推导出的 `changes` 清单（新增、修改或删除的源文件与 `assets/` 素材）。该清单来自已保存的快照，不要自己重写，也不要把它当作逐行 diff。
+- `openmotion_restore_version` 生成的是新版本；按新版本描述，用户未要求恢复时先与其确认。
+
 ## 基于当前工程修改
 
 先按 [共享上下文](context.md) 补齐本轮所需正文并完成读后决策边界，再检查目标工程、最新 revision 与受影响源文件。STATE 用于恢复决定，不能代替当前源文件。首次修改某对象时，留存足够的修改前证据：可用源文件片段、相关文件副本/哈希、时间线事件或对应画面；按风险选择，不要求每轮复制全工程。
