@@ -23,6 +23,16 @@ look of the reference.
 | `recipe` | How to build it natively; implement in the project source, do not paste blindly |
 | `verify` | What to compare against the reference frames |
 
+## Runtime helpers
+
+[amv-effects.js](../assets/effects/amv-effects.js) (load after GSAP, before the composition
+timeline) exposes `window.AMV` with implementations for the first core helpers: `flash`,
+`punchZoom`, `cameraShake`, `zoomBlur`, `huePulse`, `lightLeak`, `vignette`, `letterbox` and
+`freeze`. They add CSS/DOM layers or GSAP tweens to the paused composition timeline at an `at`
+time in seconds; the option names are the catalogue parameters in camelCase (`amplitudePx`,
+`decayMs` → `decay` in seconds, and so on). The rest of the catalogue is recipe-only until it is
+implemented there.
+
 ## Fitting a reference
 
 1. Take the reference profile: `source.fps` sets the frame grid (e.g. 25 fps → 1 frame = 40 ms);

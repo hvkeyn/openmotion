@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
 import { REFERENCE_PROFILE_SCHEMA, buildReferenceProfile } from '../../skills/openmotion-recreate/scripts/reference_profile.mjs';
 
 test('a reference profile merges probe, cuts, events and the outline into one draft', () => {
@@ -58,5 +59,13 @@ test('the AMV core effect preset catalogue is valid and bounded', async () => {
       if (param.type === 'enum') assert.ok(param.values.includes(param.default), `${preset.id}.${name}: default enum`);
       if (param.type === 'boolean') assert.equal(typeof param.default, 'boolean', `${preset.id}.${name}: boolean`);
     }
+  }
+});
+
+test('the amv-core effect runtime parses and exposes its helpers', async () => {
+  const source = await readFile(new URL('../../skills/openmotion-recreate/assets/effects/amv-effects.js', import.meta.url), 'utf8');
+  new vm.Script(source, { filename: 'amv-effects.js' });
+  for (const name of ['flash', 'punchZoom', 'cameraShake', 'zoomBlur', 'huePulse', 'lightLeak', 'vignette', 'letterbox', 'freeze']) {
+    assert.match(source, new RegExp(`\\b${name}\\(`), name);
   }
 });
