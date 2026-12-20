@@ -90,3 +90,18 @@ test('preset suggestions derive candidates from the reference profile numbers', 
   assert.equal(suggestions.style.exposure, 'mid');
   assert.ok(suggestions.notes.some((note: string) => note.includes('audio is false')));
 });
+
+test('luma peaks and the edit plan turn a profile into measurable atoms', async () => {
+  const { lumaPeaks, buildEditPlan } = await import('../../skills/openmotion-recreate/scripts/reference_combine.mjs');
+  const gray = new Uint8Array(32 * 18 * 20).fill(10);
+  gray.fill(250, 5 * 576, 6 * 576);
+  const peaks = lumaPeaks(gray, 32, 18, 30);
+  assert.equal(peaks.frames, 20);
+  assert.deepEqual(peaks.peaks.map((peak: { t: number }) => peak.t), [0.167]);
+  const plan = buildEditPlan({ source: { video: '/x.mp4' } }, {
+    style: { temperature: 'cool' },
+    suggestions: [{ preset: 'flash', at: [1.2], params: { holdMs: 67 }, confidence: 'medium', why: 'w' }],
+  });
+  assert.equal(plan.schema, 'openmotion.edit-plan.v1');
+  assert.deepEqual(plan.atoms, [{ kind: 'flash', at: 1.2, params: { holdMs: 67 }, confidence: 'medium', why: 'w' }]);
+});

@@ -42,6 +42,16 @@ The script prints a one-screen summary and writes the JSON. Without `--out` it p
 - It measures what is measurable, not the intent. Decide the story, the subject and what to
   preserve yourself.
 
+## One command: reference combine
+
+`node <skill directory>/scripts/reference_combine.mjs <reference.mp4> --out <dir> [--render] [--diff]`
+runs the chain: reference profile → per-frame luma peaks → preset suggestions → `edit-plan.json`
+(atoms: kind, time, params, confidence, why) → `project/index.html` (an editable stills-and-effects
+HyperFrames skeleton using `amv-effects.js`) → optional `remake.mp4` and `hyperframes diff`
+(`diff.json`). Also writes `luma.json`, `suggestions.json`, `combine-summary.txt`, `evidence/`.
+It needs ffmpeg/ffprobe on PATH or in the runtime variables, and GSAP in `node_modules`.
+The skeleton is for timing and effect placement; its stills are not source footage.
+
 ## From profile to effects
 
 Run `node <skill directory>/scripts/suggest_presets.mjs <reference-profile.json> --out <suggestions.json>`
