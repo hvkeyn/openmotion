@@ -129,3 +129,13 @@ Check every planned unit against its defining action and brief transient events 
 Import shared media once and connect the returned paths. Preserve each unit's global-to-local clock and coordinate transforms. A background ownership boundary can differ from a foreground element's first visible frame. Coordinate overlaps explicitly so an outgoing title and incoming logo can coexist as the reference shows.
 
 For requested review or revision, inspect the integrated project across joins and repeated appearances, including pose, direction, speed, exposure, text and layer ordering. Capture the final composite for short events. Recheck every affected use after replacing a shared asset or renderer, and bind the evidence to that source or export version. Play the integrated sequence at normal speed and check the single soundtrack through the existing delivery workflow.
+
+## Short music-led edits
+
+For a short reference cut to music (Coub / AMV style, many beats, flashes, shakes and speed ramps),
+start with the [reference profile](reference-profile.md) helper: one JSON of shots, cut candidates,
+events, beats and look, written by `scripts/reference_profile.mjs`. Confirm the candidates against
+its evidence strips, then build each accent from the [effect preset catalogue](effect-presets.md)
+and verify the rendered frames against the reference. The profile and presets speed up the
+authoring; they do not replace the frame reading, the native composition contract or the final
+comparison.

@@ -1,0 +1,260 @@
+{
+  "schema": "openmotion.effect-presets.v1",
+  "name": "amv-core",
+  "version": "1.0.0",
+  "description": "Parameterised native presets for the short music-led edit vocabulary (Coub/AMV style). Each preset is a starting point: build it natively in the project's HTML/GSAP/CSS/WebGL source, expose its params as data attributes or a variables object, and verify the rendered result against the reference frames. The recipe is guidance for the author, not a fixed implementation.",
+  "presets": [
+    {
+      "id": "punch-zoom-in", "title": "Punch-in zoom", "category": "transform", "tier": "B",
+      "summary": "A quick scale up on a cut or beat that settles back to rest.",
+      "targets": ["clip", "layer"], "engine": "gsap",
+      "params": { "scale": { "type": "number", "default": 1.28, "min": 1.05, "max": 3 }, "attackMs": { "type": "number", "default": 60, "min": 16, "max": 250 }, "releaseMs": { "type": "number", "default": 180, "min": 0, "max": 800 }, "ease": { "type": "string", "default": "power4.out" } },
+      "timing": "Start exactly on the cut or beat; attack 2–4 frames at 25 fps.",
+      "recipe": "GSAP tween on the clip's scale and transformOrigin (anchor on the subject, not always centre). Hold the scale for one frame then ease back; overshoot is optional.",
+      "verify": "Measure the peak scale and its frame against the reference; keep the source crop inside the frame."
+    },
+    {
+      "id": "punch-zoom-out", "title": "Punch-out settle", "category": "transform", "tier": "B",
+      "summary": "A clip enters zoomed and eases out to rest.",
+      "targets": ["clip", "layer"], "engine": "gsap",
+      "params": { "scale": { "type": "number", "default": 1.25, "min": 1.05, "max": 2.5 }, "settleMs": { "type": "number", "default": 300, "min": 60, "max": 1200 }, "ease": { "type": "string", "default": "expo.out" } },
+      "timing": "Bounce into the cut; the scale reaches 1 before the next beat.",
+      "recipe": "Start the clip at scale with transformOrigin on the subject, tween to 1 over settleMs; optionally overlap with the incoming clip by 1–2 frames.",
+      "verify": "Check the frame where scale reaches 1."
+    },
+    {
+      "id": "camera-shake", "title": "Camera shake", "category": "transform", "tier": "B",
+      "summary": "Random translation and rotation with decaying amplitude.",
+      "targets": ["clip", "composition"], "engine": "gsap",
+      "params": { "amplitudePx": { "type": "number", "default": 14, "min": 1, "max": 80 }, "rotationDeg": { "type": "number", "default": 1.2, "min": 0, "max": 8 }, "frequencyHz": { "type": "number", "default": 16, "min": 4, "max": 40 }, "decayMs": { "type": "number", "default": 260, "min": 60, "max": 1200 }, "seed": { "type": "integer", "default": 7 } },
+      "timing": "Impulse at the beat; amplitude decays to 0 within decayMs.",
+      "recipe": "Seeded pseudo-random samples (sin noise or a seeded PRNG) at frequencyHz for x, y and rotation; GSAP timeline with ease none and amplitude envelope, or a generated keyframe list. Apply to a wrapper so the clip content stays editable.",
+      "verify": "Motion energy and its peak time; ensure the shake is not constant (compare the amplitude envelope to the reference)."
+    },
+    {
+      "id": "beat-shake", "title": "Beat-only shake impulse", "category": "transform", "tier": "B",
+      "summary": "A single deterministic kick on a beat instead of a sustained shake.",
+      "targets": ["clip", "composition"], "engine": "gsap",
+      "params": { "dxPx": { "type": "number", "default": 10, "min": 0, "max": 60 }, "dyPx": { "type": "number", "default": 6, "min": 0, "max": 60 }, "attackMs": { "type": "number", "default": 40, "min": 16, "max": 200 }, "releaseMs": { "type": "number", "default": 160, "min": 40, "max": 500 }, "ease": { "type": "string", "default": "power2.out" } },
+      "timing": "Peak on the beat frame; release into the next beat.",
+      "recipe": "A short GSAP tween from (dx,dy) to (0,0). Repeat per detected beat with alternating directions.",
+      "verify": "Beat-to-peak alignment (frame difference) against the beat grid."
+    },
+    {
+      "id": "dutch-roll", "title": "Dutch roll", "category": "transform", "tier": "B",
+      "summary": "Quick rotation to a tilted angle and settle back.",
+      "targets": ["clip", "layer"], "engine": "gsap",
+      "params": { "angleDeg": { "type": "number", "default": 4, "min": -15, "max": 15 }, "attackMs": { "type": "number", "default": 80, "min": 16, "max": 300 }, "releaseMs": { "type": "number", "default": 220, "min": 40, "max": 800 } },
+      "timing": "Attack on a cut; release before the next cut.",
+      "recipe": "GSAP rotation tween on a wrapper with a slight scale (1.03–1.08) so rotated corners stay covered.",
+      "verify": "Corner coverage at peak rotation."
+    },
+    {
+      "id": "whip-pan", "title": "Whip pan", "category": "transition", "tier": "B",
+      "summary": "A fast directional translate with strong directional blur between clips.",
+      "targets": ["composition", "clip"], "engine": "gsap",
+      "params": { "direction": { "type": "enum", "values": ["left", "right", "up", "down"], "default": "left" }, "distancePct": { "type": "number", "default": 110, "min": 30, "max": 200 }, "durationMs": { "type": "number", "default": 180, "min": 60, "max": 600 }, "blurPx": { "type": "number", "default": 32, "min": 0, "max": 120 } },
+      "timing": "Outgoing exits while incoming enters; the cut sits at the midpoint.",
+      "recipe": "Two clips in a wrapper, both translated by distancePct in one tween; apply direction-aware CSS `filter: blur()` or a WebGL directional blur, then drop the blur at the cut.",
+      "verify": "Cut midpoint vs the reference; motion blur direction."
+    },
+    {
+      "id": "speed-ramp", "title": "Speed ramp", "category": "timing", "tier": "B",
+      "summary": "Play a segment in slow motion and snap back to normal speed on the beat.",
+      "targets": ["clip"], "engine": "gsap",
+      "params": { "slowRate": { "type": "number", "default": 0.35, "min": 0.05, "max": 1 }, "rampInMs": { "type": "number", "default": 120, "min": 0, "max": 500 }, "rampOutMs": { "type": "number", "default": 80, "min": 0, "max": 500 }, "ease": { "type": "string", "default": "power2.inOut" } },
+      "timing": "The fast/restored rate lands on the beat or cut.",
+      "recipe": "Map clip time to source time with a piecewise rate curve (do not change the composition clock). If the source lacks frames, interpolate (RIFE/FILM) or duplicate frames intentionally; keep frames on the timeline editable.",
+      "verify": "Rate curve against the reference motion (measure curve / energy); check audio is not time-stretched accidentally."
+    },
+    {
+      "id": "freeze-accent", "title": "Freeze-frame accent", "category": "timing", "tier": "B",
+      "summary": "Hold the current frame briefly on a beat, then continue.",
+      "targets": ["clip"], "engine": "gsap",
+      "params": { "holdMs": { "type": "number", "default": 120, "min": 40, "max": 1000 }, "zoomWhileHeld": { "type": "number", "default": 1, "min": 1, "max": 1.5 } },
+      "timing": "Hold starts on a beat; resume on the next accent.",
+      "recipe": "Set the clip's playback time to a constant during the hold (e.g. freeze the tween/playhead), optionally continue a slow zoom (Ken Burns) for life.",
+      "verify": "Resume frame equals the frame before the hold."
+    },
+    {
+      "id": "strobe-stutter", "title": "Strobe / stutter", "category": "timing", "tier": "B",
+      "summary": "Repeat a few frames in a rhythmic stutter at a beat subdivision.",
+      "targets": ["clip"], "engine": "gsap",
+      "params": { "repeatEveryMs": { "type": "number", "default": 80, "min": 20, "max": 240 }, "repeatCount": { "type": "number", "default": 3, "min": 2, "max": 6 }, "includeFlash": { "type": "boolean", "default": false } },
+      "timing": "Start on the beat; counts stay inside the bar.",
+      "recipe": "Insert or loop the same frame on the project clock for the pattern; alternatively step the clip time back to the frozen frame at the boundaries.",
+      "verify": "Frame repetition matches the reference cadence; no accidental audio stutter."
+    },
+    {
+      "id": "echo-trail", "title": "Echo / ghost trail", "category": "timing", "tier": "B",
+      "summary": "Delayed, fading copies of the clip follow the action.",
+      "targets": ["clip", "layer"], "engine": "gsap",
+      "params": { "copies": { "type": "number", "default": 3, "min": 1, "max": 6 }, "delayMs": { "type": "number", "default": 60, "min": 16, "max": 300 }, "opacity": { "type": "number", "default": 0.35, "min": 0.05, "max": 0.8 }, "blendMode": { "type": "enum", "values": ["screen", "lighten", "normal"], "default": "screen" } },
+      "timing": "Trails only during the accent; clear on the cut.",
+      "recipe": "Duplicate the visual layer offset in time (delayed canvas/frame copies) with decaying opacity; for HTML, use a snapshot frame layer; avoid duplicating audio.",
+      "verify": "Trail offset and opacity decay against the reference."
+    },
+    {
+      "id": "flash", "title": "Flash", "category": "light", "tier": "B",
+      "summary": "A 1–3 frame white, black or coloured flash on a cut or beat.",
+      "targets": ["composition"], "engine": "css",
+      "params": { "color": { "type": "color", "default": "#ffffff" }, "peakOpacity": { "type": "number", "default": 0.9, "min": 0.1, "max": 1 }, "holdMs": { "type": "number", "default": 40, "min": 0, "max": 120 }, "decayMs": { "type": "number", "default": 160, "min": 0, "max": 500 } },
+      "timing": "Peak one frame before or on the cut; never flash more often than the reference (photosensitivity).",
+      "recipe": "A full-frame overlay div on a wrapper above everything, opacity tween in GSAP or a keyframe animation; remove from hit-testing.",
+      "verify": "Mean luma spike and its frame."
+    },
+    {
+      "id": "invert-pulse", "title": "Invert pulse", "category": "light", "tier": "B",
+      "summary": "A brief colour inversion on an accent.",
+      "targets": ["composition", "clip"], "engine": "css",
+      "params": { "durationMs": { "type": "number", "default": 60, "min": 16, "max": 200 }, "amount": { "type": "number", "default": 1, "min": 0, "max": 1 } },
+      "timing": "One or two frames on the beat.",
+      "recipe": "CSS `filter: invert(amount)` on the wrapper toggled on/off with GSAP.",
+      "verify": "Duration in frames."
+    },
+    {
+      "id": "rgb-split", "title": "RGB split / chromatic aberration", "category": "light", "tier": "B",
+      "summary": "Red/green/blue channel offset that decays after a beat.",
+      "targets": ["clip", "composition"], "engine": "webgl",
+      "params": { "offsetPx": { "type": "number", "default": 6, "min": 0.5, "max": 40 }, "angleDeg": { "type": "number", "default": 0, "min": 0, "max": 180 }, "decayMs": { "type": "number", "default": 180, "min": 16, "max": 800 } },
+      "timing": "Peak at the beat; decays to 0.",
+      "recipe": "WebGL shader sampling the texture at ±offset along the angle for R and B; or CSS duplicate layers with `mix-blend-mode: screen` and colour filters. Keep it on a wrapper layer.",
+      "verify": "Channel offset in pixels at peak and its decay timing."
+    },
+    {
+      "id": "glow-bloom", "title": "Glow / bloom", "category": "light", "tier": "B",
+      "summary": "Bloom around bright areas, optionally pulsing on beats.",
+      "targets": ["clip", "composition"], "engine": "webgl",
+      "params": { "strength": { "type": "number", "default": 0.5, "min": 0, "max": 1.5 }, "radiusPx": { "type": "number", "default": 12, "min": 1, "max": 60 }, "threshold": { "type": "number", "default": 0.6, "min": 0, "max": 1 }, "pulseOnBeats": { "type": "boolean", "default": false } },
+      "timing": "Static grade or a beat-synced pulse.",
+      "recipe": "CSS `filter: brightness() blur()` duplicate under `mix-blend-mode: screen`, or a WebGL blur-threshold-composite shader. Animate strength for pulses.",
+      "verify": "Highlight halo size and peak luma."
+    },
+    {
+      "id": "light-leak", "title": "Light leak", "category": "light", "tier": "B",
+      "summary": "A warm gradient sweep across the frame.",
+      "targets": ["composition"], "engine": "css",
+      "params": { "color": { "type": "color", "default": "#ff7a3c" }, "opacity": { "type": "number", "default": 0.45, "min": 0, "max": 1 }, "sweepMs": { "type": "number", "default": 400, "min": 100, "max": 1500 }, "angleDeg": { "type": "number", "default": 25, "min": -90, "max": 90 } },
+      "timing": "One sweep across the accent, out before the next cut.",
+      "recipe": "Radial/linear-gradient overlay layer with `mix-blend-mode: screen` or `plus-lighter`, animated by background-position or transform; randomise a seed for variation.",
+      "verify": "Sweep direction, duration and peak colour."
+    },
+    {
+      "id": "hue-shift-pulse", "title": "Hue-shift pulse", "category": "color", "tier": "B",
+      "summary": "A brief hue rotation of the picture.",
+      "targets": ["clip", "composition"], "engine": "css",
+      "params": { "angleDeg": { "type": "number", "default": 25, "min": -180, "max": 180 }, "durationMs": { "type": "number", "default": 160, "min": 30, "max": 600 } },
+      "timing": "On the beat, back to baseline.",
+      "recipe": "CSS `filter: hue-rotate(angle)` tween in GSAP.",
+      "verify": "Hue shift peak timing; check skin tones stay acceptable."
+    },
+    {
+      "id": "glitch-slices", "title": "Glitch slices", "category": "distortion", "tier": "B",
+      "summary": "Horizontal slices jump sideways for a few frames.",
+      "targets": ["clip", "composition"], "engine": "webgl",
+      "params": { "slices": { "type": "number", "default": 8, "min": 2, "max": 30 }, "maxOffsetPct": { "type": "number", "default": 6, "min": 0.5, "max": 20 }, "durationMs": { "type": "number", "default": 120, "min": 16, "max": 400 }, "seed": { "type": "integer", "default": 3 } },
+      "timing": "Short bursts on an accent; not sustained.",
+      "recipe": "WebGL shader with seeded per-row random x offsets, or duplicated strip slices with transforms. Regenerate offsets every 1–2 frames.",
+      "verify": "Burst duration and displacement range."
+    },
+    {
+      "id": "datamosh-blocks", "title": "Datamosh blocks", "category": "distortion", "tier": "B",
+      "summary": "Blocky self-referential pixel drag that smears motion.",
+      "targets": ["clip"], "engine": "webgl",
+      "params": { "blockSizePx": { "type": "number", "default": 24, "min": 8, "max": 80 }, "dragFrames": { "type": "number", "default": 3, "min": 1, "max": 10 }, "intensity": { "type": "number", "default": 0.6, "min": 0, "max": 1 } },
+      "timing": "One burst across the accent; reset on cut.",
+      "recipe": "WebGL: keep the previous frame texture and, for a subset of blocks, reuse its pixels instead of the new frame. Deterministic seeded selection; otherwise approximate with block offset copies.",
+      "verify": "Compare frozen-block regions and burst timing to the reference."
+    },
+    {
+      "id": "vhs-look", "title": "VHS look", "category": "texture", "tier": "B",
+      "summary": "Scanlines, chroma bleed, jitter and tape noise over the picture.",
+      "targets": ["composition"], "engine": "webgl",
+      "params": { "scanlines": { "type": "number", "default": 0.35, "min": 0, "max": 1 }, "chromaBleed": { "type": "number", "default": 0.4, "min": 0, "max": 1 }, "jitterPx": { "type": "number", "default": 2, "min": 0, "max": 20 }, "noise": { "type": "number", "default": 0.15, "min": 0, "max": 1 } },
+      "timing": "Whole clip or an accent; jitter can pulse on beats.",
+      "recipe": "WebGL shader: line darkening, horizontal chroma shift, per-row horizontal jitter, additive noise; optionally a timestamp overlay.",
+      "verify": "Compare texture strength and line spacing with the reference frames."
+    },
+    {
+      "id": "film-grain", "title": "Film grain", "category": "texture", "tier": "B",
+      "summary": "Animated luminance noise over the frame.",
+      "targets": ["composition"], "engine": "webgl",
+      "params": { "amount": { "type": "number", "default": 0.08, "min": 0, "max": 0.5 }, "grainSizePx": { "type": "number", "default": 2, "min": 1, "max": 8 }, "speed": { "type": "number", "default": 12, "min": 1, "max": 24 } },
+      "timing": "Static amount; noise changes every frame or every other frame.",
+      "recipe": "Pre-generated noise texture (seeded) tiled with random offset per frame, `mix-blend-mode: overlay`/`soft-light`; or a WebGL hash noise shader.",
+      "verify": "Noise amplitude against a flat reference region."
+    },
+    {
+      "id": "pixel-sort", "title": "Pixel sort", "category": "distortion", "tier": "B",
+      "summary": "Luminance-sorted streaks in bright/dark regions.",
+      "targets": ["clip"], "engine": "webgl",
+      "params": { "threshold": { "type": "number", "default": 0.55, "min": 0, "max": 1 }, "lengthPct": { "type": "number", "default": 40, "min": 1, "max": 100 }, "direction": { "type": "enum", "values": ["horizontal", "vertical"], "default": "horizontal" } },
+      "timing": "An accent or the whole clip.",
+      "recipe": "Sample the row, find runs above/below threshold, sort by luminance over the run length, write back. In a fragment shader this needs a texture read or a precomputed mask.",
+      "verify": "Streak length and threshold boundary."
+    },
+    {
+      "id": "ripple-wave", "title": "Ripple / wave", "category": "distortion", "tier": "B",
+      "summary": "A sine displacement wave that rolls across the picture.",
+      "targets": ["clip", "composition"], "engine": "webgl",
+      "params": { "amplitudePx": { "type": "number", "default": 8, "min": 1, "max": 60 }, "periodPx": { "type": "number", "default": 140, "min": 40, "max": 600 }, "speedPxPerSec": { "type": "number", "default": 500, "min": 0, "max": 3000 }, "axis": { "type": "enum", "values": ["horizontal", "vertical"], "default": "horizontal" } },
+      "timing": "Accent burst or sustained; phase starts at the beat.",
+      "recipe": "WebGL fragment shader offsetting UV by sin(uv.axis * period + time * speed) * amplitude.",
+      "verify": "Amplitude and wavelength in pixels."
+    },
+    {
+      "id": "zoom-blur-transition", "title": "Zoom-blur transition", "category": "transition", "tier": "B",
+      "summary": "Scale outward with radial blur to the next clip.",
+      "targets": ["composition"], "engine": "webgl",
+      "params": { "scale": { "type": "number", "default": 1.4, "min": 1.05, "max": 3 }, "blurStrength": { "type": "number", "default": 0.6, "min": 0, "max": 1 }, "durationMs": { "type": "number", "default": 180, "min": 60, "max": 500 } },
+      "timing": "Midpoint cut, 60–220 ms at 25 fps.",
+      "recipe": "Radial zoom-blur shader sampling along rays to the centre while scaling the layer; cross-cut at the peak.",
+      "verify": "Cut frame and radial streak amount."
+    },
+    {
+      "id": "mask-wipe", "title": "Mask wipe", "category": "transition", "tier": "B",
+      "summary": "Reveal the incoming clip through a linear or radial mask.",
+      "targets": ["composition"], "engine": "css",
+      "params": { "shape": { "type": "enum", "values": ["linear", "circle", "diagonal"], "default": "linear" }, "angleDeg": { "type": "number", "default": 0, "min": -180, "max": 180 }, "durationMs": { "type": "number", "default": 200, "min": 60, "max": 1000 } },
+      "timing": "Cut at 50% progress or at the start of the wipe depending on the reference.",
+      "recipe": "CSS `clip-path` on the incoming layer, tweened by GSAP; optional soft edge via a gradient mask image.",
+      "verify": "Wipe shape and 50% time."
+    },
+    {
+      "id": "speed-lines", "title": "Anime speed lines", "category": "graphics", "tier": "B",
+      "summary": "Radial motion streaks that flash behind the action.",
+      "targets": ["composition"], "engine": "webgl",
+      "params": { "density": { "type": "number", "default": 40, "min": 8, "max": 120 }, "opacity": { "type": "number", "default": 0.7, "min": 0, "max": 1 }, "durationMs": { "type": "number", "default": 160, "min": 40, "max": 500 }, "color": { "type": "color", "default": "#ffffff" } },
+      "timing": "One accent burst; clear on the cut.",
+      "recipe": "Radial-line shader or an SVG/canvas layer of seeded lines from a ring toward a focal point; animate in with a scale and fade.",
+      "verify": "Line density, focal point, opacity."
+    },
+    {
+      "id": "kinetic-text-slam", "title": "Kinetic text slam", "category": "graphics", "tier": "B",
+      "summary": "Words hit the frame large on the beat, then settle or leave.",
+      "targets": ["layer"], "engine": "gsap",
+      "params": { "fromScale": { "type": "number", "default": 1.8, "min": 1, "max": 4 }, "attackMs": { "type": "number", "default": 80, "min": 16, "max": 250 }, "holdMs": { "type": "number", "default": 200, "min": 0, "max": 2000 }, "ease": { "type": "string", "default": "expo.out" } },
+      "timing": "Text appears on the word or beat; exit before the next line.",
+      "recipe": "HTML text layer, GSAP scale/opacity/letter-spacing; keep the real text in the DOM so it stays editable.",
+      "verify": "Word timing and text content with OCR."
+    },
+    {
+      "id": "letterbox", "title": "Letterbox bars", "category": "graphics", "tier": "B",
+      "summary": "Cinematic black bars that can slide in or out on a beat.",
+      "targets": ["composition"], "engine": "css",
+      "params": { "barPct": { "type": "number", "default": 8, "min": 0, "max": 25 }, "durationMs": { "type": "number", "default": 200, "min": 0, "max": 800 } },
+      "timing": "Enter or leave on a cut.",
+      "recipe": "Two solid black bars above and below with GSAP height/translate animation.",
+      "verify": "Bar height fraction."
+    },
+    {
+      "id": "vignette", "title": "Vignette", "category": "light", "tier": "B",
+      "summary": "Darkened frame edges that focus the subject.",
+      "targets": ["composition"], "engine": "css",
+      "params": { "strength": { "type": "number", "default": 0.5, "min": 0, "max": 1 }, "radiusPct": { "type": "number", "default": 70, "min": 20, "max": 120 } },
+      "timing": "Whole clip or animated with a beat pulse.",
+      "recipe": "CSS radial-gradient overlay with `mix-blend-mode: multiply`; or a WebGL shader.",
+      "verify": "Corner brightness drop."
+    }
+  ]
+}
