@@ -25,7 +25,7 @@ The script prints a one-screen summary and writes the JSON. Without `--out` it p
 | `source` | `video`, `width`, `height`, `fps`, `duration`, `frames`, `audio`, `vfr` from `measure probe` |
 | `shots` | Shot intervals `{start, end, seconds}` from `measure cuts` |
 | `cuts` | Cut candidates `{t, frame, change}`; `notCuts` lists flashes, whips and fast moves that were excluded |
-| `events` | Counts per type; `flashes`, `appears`, `disappears`, `changes` are times in seconds |
+| `events` | Counts per type; `flashes`, `appears`, `disappears`, `changes` are times in seconds; `flashWindows` names a flash the mapped outline saw inside a window (`{start, end, text}` like `flash r0c1 2f`) even when the plain event pass does not |
 | `sound` | `none` for a silent file, otherwise the sound section of `measure events --map` (beats / onsets) |
 | `windows` | The 4×4-grid windows worth looking at, with onset frames |
 | `look` | Whole-file brightness, contrast, saturation, black-and-white share and warmth from `measure look` |
@@ -44,7 +44,11 @@ The script prints a one-screen summary and writes the JSON. Without `--out` it p
 
 ## From profile to effects
 
-Read the profile, confirm the shots and beats, then pick effect atoms from the
+Run `node <skill directory>/scripts/suggest_presets.mjs <reference-profile.json> --out <suggestions.json>`
+for a first-pass candidate list: style summary (temperature, exposure, saturation), candidate
+presets with times, starting parameters, a reason and a confidence. The rules are conservative and
+read only the profile numbers — confirm every item on the frames; an empty suggestion is not proof
+that no effect is there. Read the profile, confirm the shots and beats, then pick effect atoms from the
 [effect preset catalogue](effect-presets.md). A typical mapping: `cuts[].t` → punch zoom / flash /
 RGB split times; `sound.beats` → shake impulses and speed-ramp ends; `look` → the base grade; the
 `windows` strips → the frames to inspect for the actual effect look.

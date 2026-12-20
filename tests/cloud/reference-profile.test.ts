@@ -1,8 +1,9 @@
-import test from 'node:test';
+﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { REFERENCE_PROFILE_SCHEMA, buildReferenceProfile } from '../../skills/openmotion-recreate/scripts/reference_profile.mjs';
+import { PRESET_SUGGESTIONS_SCHEMA, suggestPresets } from '../../skills/openmotion-recreate/scripts/suggest_presets.mjs';
 
 test('a reference profile merges probe, cuts, events and the outline into one draft', () => {
   const profile = buildReferenceProfile({
@@ -68,4 +69,24 @@ test('the amv-core effect runtime parses and exposes its helpers', async () => {
   for (const name of ['flash', 'punchZoom', 'cameraShake', 'zoomBlur', 'huePulse', 'lightLeak', 'vignette', 'letterbox', 'freeze']) {
     assert.match(source, new RegExp(`\\b${name}\\(`), name);
   }
+});
+
+
+test('preset suggestions derive candidates from the reference profile numbers', async () => {
+  const catalog = JSON.parse(await readFile(new URL('../../skills/openmotion-recreate/assets/effects/amv-core.json', import.meta.url), 'utf8'));
+  const suggestions = suggestPresets({
+    source: { video: '/x.mp4', duration: 10, fps: 30, audio: false },
+    shots: Array.from({ length: 17 }, (_v, i) => ({ start: i * 0.6, end: i * 0.6 + 0.6 })),
+    cuts: [{ t: 0.6, change: 20 }, { t: 1.2, change: 60 }, { t: 4.6, change: 45 }, { t: 6.7, change: 62 }],
+    events: { counts: { flash: 1 }, flashWindows: [{ start: 5.6, end: 6.9, text: 'flash r0c1 2f' }] },
+    look: { luma: 119.9, contrast: 65.7, saturation: 0.629, warmth: -95.2 },
+  }, catalog);
+  assert.equal(suggestions.schema, PRESET_SUGGESTIONS_SCHEMA);
+  const flash = suggestions.suggestions.find((item: any) => item.preset === 'flash');
+  assert.deepEqual(flash.at, [5.6]);
+  assert.equal(flash.params.holdMs, 67);
+  assert.ok(suggestions.suggestions.some((item: any) => item.preset === 'punch-zoom-in'));
+  assert.equal(suggestions.style.temperature, 'cool');
+  assert.equal(suggestions.style.exposure, 'mid');
+  assert.ok(suggestions.notes.some((note: string) => note.includes('audio is false')));
 });

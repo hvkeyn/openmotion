@@ -33,6 +33,15 @@ time in seconds; the option names are the catalogue parameters in camelCase (`am
 `decayMs` → `decay` in seconds, and so on). The rest of the catalogue is recipe-only until it is
 implemented there.
 
+## Selecting presets
+
+`suggest_presets.mjs` turns a reference profile into candidate presets: strongest-change cuts →
+`punch-zoom-in`; mapped flash windows → `flash` (with a frame-derived hold); fast cutting →
+`camera-shake`; high contrast → `vignette`; cold look → an optional `light-leak`. Each candidate
+carries `at`, starting `params`, a `why` and a `confidence`. Treat them as a shortlist to verify on
+frames, not decisions. Reusable licensed sources to grow the catalogue (gl-transitions, Paper
+Shaders, flair, Rive/Lottie caveats) are listed in `docs/reports/preset-sources-2026-12-20.md`.
+
 ## Fitting a reference
 
 1. Take the reference profile: `source.fps` sets the frame grid (e.g. 25 fps → 1 frame = 40 ms);

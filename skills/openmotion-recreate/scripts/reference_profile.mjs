@@ -28,6 +28,10 @@ export function buildReferenceProfile({ probe, cuts, events, outline, look }) {
       counts,
       flashes: byType('flash'), appears: byType('appear'), disappears: byType('disappear'),
       changes: byType('change'),
+      /** The mapped outline names a flash inside a window (the plain event pass may not). */
+      flashWindows: (outline?.windows ?? []).flatMap(window => (Array.isArray(window.what) ? window.what : [])
+        .filter(text => typeof text === 'string' && /^flash\b/.test(text))
+        .map(text => ({ start: window.start, end: window.end, text }))),
     },
     sound: outline?.sound ?? 'not-measured',
     windows: outline?.windows ?? [],

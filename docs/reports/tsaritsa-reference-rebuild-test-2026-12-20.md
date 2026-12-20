@@ -58,3 +58,15 @@ mostly reflects framing and grade (0.82 mean); motion, speed ramps and the actua
 reference's effects need the real source footage and a per-shot rebuild. The next test should use
 the user's own footage (or generated plates) for each shot and compare the effect frames at the
 listed worst moments.
+
+## Second pass: flash timing from per-frame luma
+
+The mapped outline named the flash only as a window (5.6–6.9 s, "flash … 2f"), and the plain event
+pass did not flag it, so the first build placed flashes on the four largest cut changes. A quick
+per-frame mean-luma scan of the reference (ffmpeg, 32×18 gray frames) found brightness peaks at
+2.867, 5.133, 6.767, 7.3, 8.767, 9.833, 9.867 and 9.9 s. Rebuilding with flashes at 2.867, 5.133,
+6.767 and 7.3 s gave: SSIM mean 0.8241 (unchanged), p05 0.7302 (from 0.7234), worst-cell p05 0.5183
+(was 0.5204), cut count 15 (was 14); worst moments moved to 1.5, 5.067, 5.767, 6.7 s.
+Conclusion: luma-derived flash times are the better input, but SSIM against stills cannot measure
+an effect: the numbers barely move. A real per-shot source and frame-level effect checks are
+needed before tuning parameters.
