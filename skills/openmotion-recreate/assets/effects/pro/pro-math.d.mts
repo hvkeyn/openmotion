@@ -1,0 +1,14 @@
+export declare const clamp01: (value: number) => number;
+export declare const lerp: (a: number, b: number, t: number) => number;
+export declare function bezierEasing(x1: number, y1: number, x2: number, y2: number): (x: number) => number;
+export declare const EASES: Record<'snap' | 'expoOut' | 'swiftOut' | 'softInOut', (x: number) => number>;
+export declare function perlin2(x: number, y: number, seed?: number): number;
+export declare function fbm2(x: number, y: number, options?: { octaves?: number; seed?: number }): number;
+export declare function dampedEnvelope(t: number, options?: { amplitude?: number; frequency?: number; decay?: number; phase?: number }): number;
+export declare function shakeSample(t: number, options?: Record<string, number>): { x: number; y: number; rotation: number };
+export declare function velocityOf(fn: (t: number) => { x: number; y: number; scale: number; rotation: number }, t: number, h?: number): { x: number; y: number; scale: number; rotation: number };
+export declare function motionBlurPx(velocityPxPerS: number, shutter?: number, fps?: number): number;
+export declare function parallaxOffset(z: number, cameraX: number, cameraY: number): { x: number; y: number };
+export declare function depthOfFieldPx(z: number, focus: number, aperture: number): number;
+export declare function mirrorUV(value: number): number;
+export declare function sCurve(x: number, amount?: number): number;
