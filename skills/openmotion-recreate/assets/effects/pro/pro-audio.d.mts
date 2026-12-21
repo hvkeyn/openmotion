@@ -1,0 +1,12 @@
+export declare const AUDIO_TIMELINE_SCHEMA: string;
+export declare const BANDS: Record<string, [number, number]>;
+export declare function fft(re: Float32Array, im: Float32Array): void;
+export declare function spectralFlux(samples: Float32Array, sampleRate?: number, options?: any): any;
+export declare function pickPeaks(env: ArrayLike<number>, options: { frameRate: number; timeOffset?: number; minGapSec?: number; thresholdScale?: number; meanWindowSec?: number }): { t: number; strength: number }[];
+export declare function estimateBpm(env: ArrayLike<number>, frameRate: number, options?: any): number | null;
+export declare function rmsEnvelope(samples: Float32Array, sampleRate: number, options?: any): { t: number; rms: number; start: number; end: number }[];
+export declare function classifySections(rms: any[], duration: number): { type: string; start: number; end: number }[];
+export declare function analyzeAudio(samples: Float32Array, sampleRate?: number, options?: any): any;
+export declare function buildAudioTimeline(analysis: any): any;
+export declare function decodeAudio(file: string, ffmpeg?: string): Float32Array;
+export declare function runProAudio(file: string, out?: string): Promise<any>;

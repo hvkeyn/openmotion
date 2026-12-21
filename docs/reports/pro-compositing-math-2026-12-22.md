@@ -174,3 +174,31 @@ codes, clipShareMax, edgeContrastMax, dynamicRangeMin}}, summary}`. CLI: `node p
 The checks found real tuning targets: reduce shake exposure at the frame border in hardImpact, lower
 bloomIntensity / raise bloomThreshold in smoothFlow and neonAnime. Edge contrast was low everywhere
 (0.04–0.08): Light Wrap integration looks smooth on these frames.
+
+## Stage 5: automatic audio sync (`pro-audio.mjs`)
+
+- **Decode**: `ffmpeg -vn -ac 1 -ar 44100 -f f32le -` -> Float32Array; no JS dependencies.
+- **DSP**: pure-JS radix-2 FFT (2048, hop 512, Hann) -> magnitude -> half-wave rectified spectral flux per band
+  (`low 20–150`, `mid 150–2500`, `high 2500–16000`); `pickPeaks`: local mean (0.4 s) * 1.5, min gap 0.25 s,
+  normalised strength; frame time = FFT window centre.
+- **BPM**: autocorrelation of the combined flux envelope clamped to 70–180; `beats[]` = grid of 60/bpm
+  anchored on the strongest low onset modulo the period, snapped to the nearest onset within 0.08 s.
+- **Sections**: RMS sliding window 1.5 s / hop 0.25 s, normalised: <0.35 breakdown, >=0.75 drop,
+  positive slope buildup, else steady; boundaries at envelope midpoints.
+- **`buildAudioTimeline`** (`openmotion.audio-timeline.v1`: `bpm`, `beats[]`, `onsets{low,mid,high}`, `sections[]`,
+  `timeline[]`): breakdown -> `smoothFlow`; buildup -> `neonAnime` (`pulses` = high onsets); drop low onsets
+  with strength >=0.35 -> `hardImpact` (`start = t-0.05`, `end = clamp(t+0.4..t+0.55, section/duration)`,
+  `peak = t`, `intensity = strength / maxLow`); steady and gaps -> `parallax25D`.
+- **Real run** on the synthesized 8 s / 120 BPM track (`assets/sync-track.wav`; the Tsaritsa Coub has no audio):
+  bpm 120.19; sections breakdown 0–2.375, buildup 2.375–3.125, drop 3.125–7.813, steady 7.813–8;
+  9 low kicks at 3.495..7.5 (intensity 0.82..1.0), mean kick-to-beat offset **1.3 ms**, max 11 ms;
+  timeline: 9 hardImpact, 1 neonAnime (pulses), 1 smoothFlow, 2 parallax25D.
+- **Sync render**: `build4.mjs` reads only `audio-timeline.json`; the runner resolves the active preset by
+  priority (hardImpact > neonAnime > parallax25D > smoothFlow), progress from the entry interval, intensity
+  scales shake/chroma/distort/bloom of hardImpact, `neonAnime.pulses` adds bloomIntensity on high onsets.
+  `pro-demo-sync.mp4`: 960x540, 30 fps, 8 s, render 10.6 s, audio muxed from sync-track.wav (2.1 MB).
+- **QA**: 16 key frames -> 15 PASS, 1 WARN (`smoothFlow` BORDER_ARTIFACT at a sampled frame); hardImpact PASS
+  (clip max 0.057), neonAnime PASS (0.145), parallax25D PASS -> `qa-report-sync.json`.
+- **Tests**: `tests/cloud/pro-audio.test.ts` (4 pass): FFT peak bin, peak-picker cooldown/adaptive threshold,
+  analyzeAudio finds 120 BPM + low kicks at 1/1.5/2/2.5/3/3.5 s, buildAudioTimeline produces hardImpact
+  entries with peaks/durations/intensity and covers the track.
