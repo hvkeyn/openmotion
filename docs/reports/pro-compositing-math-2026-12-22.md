@@ -359,3 +359,44 @@ work-dir cached across styles):
 - **Tests**: `tests/cloud/pro-presets.test.ts` (6 pass) — 7 presets option completeness, vhs fields, cyberpunk peak chroma 0.018 + threshold .32,
   softRomantic DOF/blackLift/no shake, overrides via applyPresetOverrides & evaluate 3rd arg, style mapping + validation; combined with
   pro-audio/openmotion-pro suites: 14 pass.
+
+## Stage 10: integration into the main generator, API and Studio UI
+
+Where the pieces live: the cloud app is a Hono API (`src/routes/exports.ts`, POST `/projects/:projectId/exports|render` →
+`exportService.startExport`), the scene generator skill is `skills/openmotion-recreate/scripts/reference_combine.mjs`
+(reference profile → edit-plan → HyperFrames skeleton; render via `node_modules/hyperframes/bin/hyperframes.mjs`),
+the pro CLI is `skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs`, the Studio export UI is
+`ExportDialog → RenderQueuePanel` (`studio/src/components/renders`).
+
+- **Pro config schema** `shared/pro-mode.ts`: `ProMode { enabled, style: default|cyberpunk|vhs|romantic,
+  matting: auto|none, maxHeal }`, `normalizeProMode(value)` (invalid style/matting fall back, `maxHeal` clamps 1..5),
+  `summarizeProRunManifest(manifest)` keeps `matting`, `qa.summary`, per-preset statuses/codes, `heal.iterations`,
+  `heal.overrides`, `timeline` for attachment to the main manifest.
+- **Scene generator CLI** `reference_combine.mjs`: new flags `--pro`, `--style <…>`, `--matting auto|none`, `--max-heal N`.
+  `edit-plan.json` (schema `openmotion.edit-plan.v1`) now always carries `pro { enabled, style, matting, maxHeal }` and
+  `project/meta.json` records it too. With `--render --pro` the generator also runs `openmotion-pro.mjs` on the source
+  video (`<out>/pro/result.mp4`, work dir `<out>/pro/work`); when it succeeds the produced `openmotion.pro-run.v1`
+  manifest is attached to `edit-plan.json` as `proRun` (matting.provider, qa.summary, heal.iterations/overrides, timeline).
+- **API**: `POST …/exports|render` accepts optional `body.pro`; it is normalized with `normalizeProMode` and merged into the
+  export job `settings.pro` (the generic settings record already persisted with the export job). The cloud export worker
+  does not run the local GPU pipeline itself: pro pipeline execution stays in the local CLI (`openmotion-pro.mjs`) which
+  reads `pro` from the scene manifest / flags.
+- **TEMP auto-selection**: `resolveRenderTempDir(workDir, { minFreeGB = 5, tmpdirPath = os.tmpdir(), availableGB })`
+  reads free space via `statfsSync`; with ≥5 GB it keeps the system temp; below that it creates `<workDir>/tmp` and
+  passes `TEMP`/`TMP` = that folder in the env of the HyperFrames render child process (the render itself is unchanged).
+  Result is recorded in the manifest as `renderTemp { tempDir, redirected, availableGB }`. This fixes the earlier
+  "Low disk space" render failure without manual env setup.
+- **Studio UI**: `studio/src/components/renders/ProRenderPanel.tsx`, mounted in `ExportDialog`'s Video tab above the
+  render queue: Pro mode checkbox; Style select (default/cyberpunk/vhs/romantic); Matting select (auto/none); Max heal
+  1..5; settings persist in localStorage (`openmotion.pro.settings.v1`). "Load QA manifest" reads an
+  `openmotion.pro-run.v1` manifest file and `ProRunSummary` shows QA pass fraction, per-preset statuses/codes,
+  Self-healing accepted/iterations/overrides, matting backend/provider/ms-per-frame (persisted in
+  `openmotion.pro.lastReport.v1`).
+- **Checks**: `npm run typecheck:cloud` OK, `npm run typecheck:studio` OK, `npm run check` OK,
+  `npm run build:studio` OK (`✓ built in 2m 6s`, includes inline/template-cards/vite/browser-export/template-guide/local-edit),
+  36 tests pass across pro-math, pro-qa, pro-audio, pro-healer, pro-presets, pro-matting, openmotion-pro,
+  reference-profile (openmotion-pro.test.ts now 6: adds pro-config normalization + edit-plan attachment and
+  `resolveRenderTempDir` 5 GB redirect test).
+- **Merge readiness / known gaps**: everything above is committed on `feat/version-change-manifest-v2`; cloud CI database
+  tests were not run here (no PostgreSQL in this environment). The Studio panel configures and displays pro runs; it does
+  not start the Node CLI GPU pipeline from the browser and requires importing the produced manifest for the QA summary.

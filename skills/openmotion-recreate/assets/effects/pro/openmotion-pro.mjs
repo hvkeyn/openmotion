@@ -5,7 +5,8 @@
  *        [--matting auto|none] [--max-heal 3] [--work-dir <dir>] [--model isnet-anime] [--check-deps] [--dry-run] */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeAudio, analyzeAudio, buildAudioTimeline } from './pro-audio.mjs';
@@ -18,6 +19,20 @@ const REPO = path.resolve(HERE, '../../../../..');
 export const PRO_RUN_SCHEMA = 'openmotion.pro-run.v1';
 const sha = value => createHash('sha1').update(String(value)).digest('hex').slice(0, 16);
 const fileSig = file => (file && existsSync(file) ? `${path.resolve(file)}:${statSync(file).size}:${Math.floor(statSync(file).mtimeMs)}` : 'none');
+
+/** HyperFrames refuses to render when its TEMP drive has < 1 GB free. Pick a safe TEMP:
+ * keep the system temp when it has >= minFreeGB, otherwise use <workDir>/tmp for TEMP and TMP. */
+export function resolveRenderTempDir(workDir, { minFreeGB = 5, tmpdirPath = tmpdir(), availableGB } = {}) {
+  let freeGB = availableGB;
+  if (freeGB === undefined) {
+    try { const info = statfsSync(tmpdirPath); freeGB = (info.bavail * info.bsize) / 1024 ** 3; }
+    catch { freeGB = Infinity; }
+  }
+  if (freeGB >= minFreeGB) return { tempDir: tmpdirPath, redirected: false, availableGB: Number(freeGB.toFixed(2)) };
+  const tempDir = path.join(workDir, 'tmp');
+  mkdirSync(tempDir, { recursive: true });
+  return { tempDir, redirected: true, availableGB: Number(freeGB.toFixed(2)) };
+}
 
 export function parseProArgs(argv) {
   const out = { video: null, audio: null, out: null, fps: 30, width: 1280, matting: 'auto', maxHeal: 3, workDir: null,
@@ -196,6 +211,7 @@ export async function runPipeline(config) {
   const python = findPython(config.python);
   const siteDir = path.join(workDir, 'site'), metaDir = path.join(siteDir, 'pro');
   mkdirSync(metaDir, { recursive: true });
+  const renderTemp = resolveRenderTempDir(workDir);
   for (const file of ['pro-math.mjs', 'pro-compositor.mjs', 'pro-presets.mjs', 'pro-effects.mjs', 'pro-audio.mjs', 'pro-qa.mjs', 'pro-healer.mjs']) copyFileSync(path.join(HERE, file), path.join(metaDir, file));
   copyFileSync(path.join(REPO, 'node_modules/gsap/dist/gsap.min.js'), path.join(metaDir, 'gsap.min.js'));
   const cli = process.env.HYPERFRAMES_CLI || path.join(REPO, 'node_modules/hyperframes/bin/hyperframes.mjs');
@@ -256,7 +272,8 @@ export async function runPipeline(config) {
       writeFileSync(path.join(siteDir, 'hyperframes.json'), JSON.stringify({ fps, width: W, height: H }, null, 2));
       const renderDir = path.join(workDir, 'renders'); mkdirSync(renderDir, { recursive: true });
       const videoOut = path.join(renderDir, `iter-${iteration}.mp4`);
-      const r = spawnSync(process.execPath, [cli, 'render', siteDir, '--output', videoOut, '--fps', String(fps), '--quality', 'draft'], { stdio: 'inherit' });
+      const r = spawnSync(process.execPath, [cli, 'render', siteDir, '--output', videoOut, '--fps', String(fps), '--quality', 'draft'],
+        { stdio: 'inherit', env: { ...process.env, TEMP: renderTemp.tempDir, TMP: renderTemp.tempDir } });
       if (r.status !== 0) throw new Error('HyperFrames render failed in iteration ' + iteration);
       return videoOut;
     },
@@ -279,7 +296,7 @@ export async function runPipeline(config) {
     qa: { reportPath: 'qa/qa-report.json', finalReportPath: 'qa-report-final.json', summary: result.report?.summary ?? null,
       presets: Object.fromEntries(Object.entries(result.report?.presets ?? {}).map(([k, v]) => [k, { status: v.status, codes: v.codes }])) },
     heal: { accepted: result.accepted, iterations: result.iterations, overrides: result.overrides, historyPath: 'heal-history.json' },
-    output: out };
+    renderTemp, output: out };
   writeFileSync(path.join(path.dirname(out), 'manifest.json'), JSON.stringify(manifest, null, 1));
   writeFileSync(path.join(workDir, 'manifest.json'), JSON.stringify(manifest, null, 1));
   return { manifest, result };

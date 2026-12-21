@@ -1,6 +1,7 @@
 import { Popover } from "@base-ui/react/popover";
 import { Suspense, type RefObject } from "react";
 import { RenderQueuePanel } from "../studioPanelImports";
+import { ProRenderPanel } from "./ProRenderPanel";
 import { preloadableComponent } from "../../utils/preloadableComponent";
 import { warmModule } from "../../utils/chunkLoadRecovery";
 import { useI18n } from "../../i18n/I18n";
@@ -40,7 +41,7 @@ export function ExportDialog({ open, onOpenChange, triggerRef }: {
             <Tab value="platform" onPointerEnter={() => void warmModule(loadPlatformExport)} onFocus={() => void warmModule(loadPlatformExport)} className="flex-1 gap-1.5"><RemixIcon name="global-line" size={14} />{t("Platform export")}</Tab>
           </TabsList>
           <Suspense fallback={<span role="status">{t("Loading…")}</span>}>
-            <TabPanel value="file" className="min-h-0 overflow-y-auto"><RenderQueuePanel /></TabPanel>
+            <TabPanel value="file" className="min-h-0 overflow-y-auto"><ProRenderPanel /><RenderQueuePanel /></TabPanel>
             <TabPanel value="captions" className="flex min-h-0 flex-1 flex-col overflow-hidden"><CaptionExportPanel onClose={() => onOpenChange(false)} /></TabPanel>
             <TabPanel value="platform" className="flex min-h-0 flex-1 flex-col overflow-hidden"><PlatformExportPanel onClose={() => onOpenChange(false)} /></TabPanel>
           </Suspense>

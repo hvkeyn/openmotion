@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PRO_RUN_SCHEMA, parseProArgs, buildRunConfig, buildDefaultTimeline } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
+import { PRO_RUN_SCHEMA, parseProArgs, buildRunConfig, buildDefaultTimeline, resolveRenderTempDir } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
+import { normalizeProMode, DEFAULT_PRO_MODE, summarizeProRunManifest } from '../../shared/pro-mode.ts';
+import { buildEditPlan } from '../../skills/openmotion-recreate/scripts/reference_combine.mjs';
 
 const cli = fileURLToPath(new URL('../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs', import.meta.url));
 
@@ -64,4 +68,39 @@ test('--check-deps reports every component with install commands', () => {
     assert.ok(typeof check.install === 'string' && check.install.length > 0, 'install hint for ' + check.name);
   }
   assert.equal(deps.ready, deps.checks.filter((c: any) => ['ffmpeg', 'python', 'cv2'].includes(c.name)).every((c: any) => c.ok));
+});
+
+test('pro-mode config is normalized, attached to the edit-plan manifest and summarized for the main project manifest', () => {
+  assert.deepEqual(normalizeProMode(undefined), DEFAULT_PRO_MODE);
+  const config = normalizeProMode({ enabled: true, style: 'cyberpunk', matting: 'none', maxHeal: 99 });
+  assert.deepEqual(config, { enabled: true, style: 'cyberpunk', matting: 'none', maxHeal: 5 });
+  assert.equal(normalizeProMode({ enabled: true, style: 'bogus', matting: 'x', maxHeal: 'oops' }).style, 'default');
+  assert.equal(normalizeProMode({ enabled: true, style: 'bogus' }).maxHeal, 3);
+  const plan: any = buildEditPlan({ source: { video: '/x.mp4' } }, { style: {}, suggestions: [] }, config);
+  assert.deepEqual(plan.pro, config);
+  assert.equal(plan.schema, 'openmotion.edit-plan.v1');
+  const manifest = { schema: 'openmotion.pro-run.v1', matting: { backend: 'rembg:isnet-anime', provider: 'CUDAExecutionProvider', msPerFrame: 191.3 },
+    qa: { summary: { frames: 9, pass: 9, warn: 0 }, presets: { cyberpunkChromatic: { status: 'PASS', codes: [] } } },
+    heal: { accepted: true, iterations: 3, overrides: { cyberpunkChromatic: { shakeScale: 0.5625 } } },
+    timeline: { entries: 7, presetCounts: { cyberpunkChromatic: 7 } }, output: '/out.mp4' };
+  const attached = summarizeProRunManifest(manifest) as any;
+  assert.equal(attached.schema, 'openmotion.pro-run.v1');
+  assert.equal(attached.matting.provider, 'CUDAExecutionProvider');
+  assert.equal(attached.qa.summary.pass, 9);
+  assert.equal(attached.heal.iterations, 3);
+  assert.equal(attached.heal.overrides.cyberpunkChromatic.shakeScale, 0.5625);
+  assert.equal(attached.timeline.entries, 7);
+});
+
+test('resolveRenderTempDir redirects TEMP into the work dir only when the system drive has less than 5 GB', () => {
+  const workDir = mkdtempSync(path.join(tmpdir(), 'om-pro-temp-'));
+  try {
+    const plenty = resolveRenderTempDir(workDir, { minFreeGB: 5, tmpdirPath: tmpdir(), availableGB: 20 });
+    assert.equal(plenty.redirected, false);
+    assert.equal(plenty.tempDir, tmpdir());
+    const tight = resolveRenderTempDir(workDir, { minFreeGB: 5, tmpdirPath: tmpdir(), availableGB: 1.2 });
+    assert.equal(tight.redirected, true);
+    assert.equal(tight.tempDir, path.join(workDir, 'tmp'));
+    assert.ok(existsSync(tight.tempDir), 'work-dir tmp folder is created');
+  } finally { rmSync(workDir, { recursive: true, force: true }); }
 });

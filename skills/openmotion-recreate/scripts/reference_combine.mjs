@@ -1,6 +1,6 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 /** Reference combine: one command from a reference video to an editable HyperFrames skeleton.
- * Usage: node reference_combine.mjs <video> --out <dir> [--render] [--diff]
+ * Usage: node reference_combine.mjs <video> --out <dir> [--render] [--diff] [--pro] [--style default|cyberpunk|vhs|romantic] [--matting auto|none] [--max-heal 3]
  * Steps: reference profile -> per-frame luma peaks -> preset suggestions -> edit plan ->
  * stills-and-effects project (index.html) -> optional render and hyperframes diff.
  * The project is a timing/effect skeleton for the user's own footage, not a content rebuild. */
@@ -16,11 +16,15 @@ const effectsScript = path.join(here, '../assets/effects/amv-effects.js');
 const catalogPath = path.join(here, '../assets/effects/amv-core.json');
 
 function parseArgs(argv) {
-  const options = { video: undefined, out: undefined, render: false, diff: false };
+  const options = { video: undefined, out: undefined, render: false, diff: false, pro: false, style: 'default', matting: 'auto', maxHeal: 3 };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--out') options.out = argv[++i];
     else if (argv[i] === '--render') options.render = true;
     else if (argv[i] === '--diff') options.diff = true;
+    else if (argv[i] === '--pro') options.pro = true;
+    else if (argv[i] === '--style') options.style = argv[++i];
+    else if (argv[i] === '--matting') options.matting = argv[++i];
+    else if (argv[i] === '--max-heal') options.maxHeal = Number(argv[++i]);
     else if (argv[i] === '--help' || argv[i] === '-h') options.help = true;
     else if (!argv[i].startsWith('--') && !options.video) options.video = argv[i];
     else throw new Error('Unknown argument: ' + argv[i]);
@@ -63,12 +67,12 @@ export function lumaPeaks(gray, width, height, fps) {
   return { fps, frames: count, mean: Number(mean.toFixed(1)), sd: Number(sd.toFixed(1)), peaks };
 }
 
-export function buildEditPlan(profile, suggestions) {
+export function buildEditPlan(profile, suggestions, pro = { enabled: false, style: 'default', matting: 'auto', maxHeal: 3 }) {
   const atoms = [];
   for (const suggestion of suggestions.suggestions) {
     for (const at of suggestion.at ?? []) atoms.push({ kind: suggestion.preset, at, params: suggestion.params, confidence: suggestion.confidence, why: suggestion.why });
   }
-  return { schema: 'openmotion.edit-plan.v1', source: profile.source?.video, style: suggestions.style, atoms };
+  return { schema: 'openmotion.edit-plan.v1', source: profile.source?.video, style: suggestions.style, pro, atoms };
 }
 
 function html(profile, plan, fps) {
@@ -112,7 +116,7 @@ ${lines.join('\n')}
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help || !options.video || !options.out) {
-    console.log('Usage: node reference_combine.mjs <video> --out <dir> [--render] [--diff]');
+    console.log('Usage: node reference_combine.mjs <video> --out <dir> [--render] [--diff] [--pro] [--style default|cyberpunk|vhs|romantic] [--matting auto|none] [--max-heal 3]');
     process.exitCode = options.help ? 0 : 1; return;
   }
   const out = path.resolve(options.out);
@@ -134,7 +138,8 @@ async function main() {
   const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
   const suggestions = suggestPresets(profile, catalog);
   writeFileSync(path.join(out, 'suggestions.json'), JSON.stringify(suggestions, null, 1));
-  const plan = buildEditPlan(profile, suggestions);
+  const pro = { enabled: Boolean(options.pro), style: options.style || 'default', matting: options.matting || 'auto', maxHeal: Number(options.maxHeal || 3) };
+  const plan = buildEditPlan(profile, suggestions, pro);
   writeFileSync(path.join(out, 'edit-plan.json'), JSON.stringify(plan, null, 1));
 
   const shots = profile.shots ?? [];
@@ -148,7 +153,7 @@ async function main() {
   copyFileSync(path.join(here, '../../../node_modules/gsap/dist/gsap.min.js'), path.join(assets, 'gsap.min.js'));
   copyFileSync(effectsScript, path.join(assets, 'amv-effects.js'));
   writeFileSync(path.join(project, 'index.html'), html(profile, plan, fps));
-  writeFileSync(path.join(project, 'meta.json'), JSON.stringify({ id: titlePrefix, title: titlePrefix, kind: 'reference-skeleton' }, null, 2));
+  writeFileSync(path.join(project, 'meta.json'), JSON.stringify({ id: titlePrefix, title: titlePrefix, kind: 'reference-skeleton', pro }, null, 2));
   writeFileSync(path.join(project, 'hyperframes.json'), JSON.stringify({ fps, width: profile.source.width, height: profile.source.height }, null, 2));
 
   const summary = [
@@ -167,6 +172,22 @@ async function main() {
     const rendered = path.join(out, 'remake.mp4');
     run(process.execPath, [cli, 'render', project, '--output', rendered, '--fps', String(fps), '--quality', 'draft']);
     console.log('rendered: ' + rendered);
+    if (pro.enabled) {
+      const proCli = path.join(here, '../assets/effects/pro/openmotion-pro.mjs');
+      const proDir = path.join(out, 'pro');
+      mkdirSync(proDir, { recursive: true });
+      const proResult = spawnSync(process.execPath, [proCli, '--video', video, '--out', path.join(proDir, 'result.mp4'), '--fps', String(fps),
+        '--width', String(profile.source.width), '--matting', pro.matting, '--style', pro.style, '--max-heal', String(pro.maxHeal),
+        '--work-dir', path.join(proDir, 'work')], { stdio: 'inherit', windowsHide: true });
+      if (proResult.status !== 0) throw new Error('openmotion-pro render failed (exit ' + proResult.status + ')');
+      const proManifestPath = path.join(proDir, 'manifest.json');
+      if (existsSync(proManifestPath)) {
+        // Attach the openmotion.pro-run.v1 manifest (matting.provider, qa.summary, heal.*, timeline) to the main edit plan.
+        plan.proRun = JSON.parse(readFileSync(proManifestPath, 'utf8'));
+        writeFileSync(path.join(out, 'edit-plan.json'), JSON.stringify(plan, null, 1));
+      }
+      console.log('pro render: ' + path.join(proDir, 'result.mp4'));
+    }
     if (options.diff) {
       // A below-threshold diff is a normal result (exit 1), not a tool failure: read its JSON.
       const result = spawnSync(process.execPath, [cli, 'diff', video, rendered, '--json', '--out', path.join(out, 'diff')], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
@@ -184,3 +205,4 @@ async function main() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch(error => { console.error('REFERENCE_COMBINE_ERROR: ' + (error?.message ?? error)); process.exitCode = 1; });
 }
+

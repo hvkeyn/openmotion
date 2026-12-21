@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { ExportExpectation } from '../../shared/export-spec.ts';
+import { normalizeProMode } from '../../shared/pro-mode.ts';
 import { hasMinRole, hasScope, type AuthContext, type PatScope } from '../contracts/auth.ts';
 import { CloudError, isCloudError } from '../contracts/errors.ts';
 import type { JobProgressEvent } from '../contracts/events.ts';
@@ -132,8 +133,9 @@ export function createExportRoutes(deps: ExportRoutesDeps): Hono {
       format: body.format as ExportFormat | undefined,
       phase1: typeof body.phase1 === 'boolean' ? body.phase1 : undefined,
       settings:
-        body.settings && typeof body.settings === 'object' && !Array.isArray(body.settings)
-          ? (body.settings as Record<string, unknown>)
+        (body.settings && typeof body.settings === 'object' && !Array.isArray(body.settings)) || body.pro
+          ? { ...(body.settings && typeof body.settings === 'object' && !Array.isArray(body.settings) ? (body.settings as Record<string, unknown>) : {}),
+              ...(body.pro ? { pro: normalizeProMode(body.pro) } : {}) }
           : undefined,
       expected: body.expected as ExportExpectation | undefined,
       workId: body.workId as string | undefined,
