@@ -93,4 +93,13 @@ export const PRO_PRESETS = {
   },
 };
 
+export const PRESET_PRIORITY = { hardImpact: 4, neonAnime: 3, parallax25D: 2, smoothFlow: 1 };
+
+/** Resolve the active timeline entry at time t (overlapping entries: highest priority wins). */
+export function resolveTimelineAt(timeline, t, fallback = { preset: 'parallax25D', start: 0, end: 1e9, peak: 0, intensity: 0.5, triggerBand: 'none' }) {
+  const active = (timeline ?? []).filter(e => t >= e.start && t < e.end)
+    .sort((a, b) => (PRESET_PRIORITY[b.preset] ?? 0) - (PRESET_PRIORITY[a.preset] ?? 0));
+  return active[0] ?? fallback;
+}
+
 export default PRO_PRESETS;

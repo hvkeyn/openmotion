@@ -278,3 +278,42 @@ final video `pro-demo-healed.mp4` (= `pro-demo-healed-i1.mp4`); `heal-history.js
 - **Tests**: `tests/cloud/pro-healer.test.ts` (5 pass): patch per QA code, severity-scaled bloom cut, border/shake scales,
   wrap increase, grade fields, idempotent PASS, clamped extremes, override application on `evaluate` without mutation,
   loop stops on PASS and caps at `maxIterations`.
+
+## Stage 8: one-command orchestrator (`openmotion-pro.mjs`)
+
+`node openmotion-pro.mjs --video <clip.mp4> [--audio <track>] --out <result.mp4> [--fps 30] [--width 1280]
+ [--matting auto|none] [--max-heal 3] [--work-dir <dir>] [--model isnet-anime] [--check-deps] [--dry-run]`
+
+Flow inside `runPipeline(config)`:
+1. **Probe / frames** — ffprobe width/height/duration + audio-stream detection; `--matting auto` calls `pro-matting.mjs`
+   (frames, `fg/*.png`, `bg/*.jpg`, `layers-manifest.json`), `--matting none` extracts `frames/*.jpg` with FFmpeg.
+   Frames count N sets the timeline duration (`N / fps`).
+2. **Audio** — `--audio` or the video's own audio track: `decodeAudio` → `analyzeAudio` → `buildAudioTimeline` → `audio-timeline.json`
+   (trimmed to the video length into `audio-timeline-trimmed.json`, gaps filled with `parallax25D`). No audio →
+   `buildDefaultTimeline(duration)`: 1.5 s slots cycling smoothFlow → hardImpact → neonAnime → parallax25D.
+3. **Scene** — a generated HyperFrames site (`site/index.html`, `site/pro/*.mjs`, `pro/gsap.min.js`) imports `ProCompositor`,
+   `PRO_PRESETS`, `resolveTimelineAt`; each frame sets textures (bg/fg or single source), resolves the preset by priority
+   (hardImpact > neonAnime > parallax25D > smoothFlow), scales hardImpact by `intensity`, enables DOF + Light Wrap only
+   with matting (`auto`), and calls `comp.render({time, mix, ...overrides[preset]})`. `--matting none`: no `setForeground`,
+   DOF off, no wrap — Bloom, Motion Blur, Color Grade remain.
+4. **Self-healing** — `renderWithSelfHealing` (max `--max-heal`) → HyperFrames render `renders/iter-N.mp4` → `qaVideo()`
+   (sampled frames, per-frame alpha masks, `auditFrames`) → `healPresetOverrides` → next iteration. History in
+   `heal-history.json`; last report copied to `qa-report-final.json`.
+5. **Mux + manifest** — FFmpeg `-c:v copy -c:a aac -shortest` when audio exists; `manifest.json` beside the output
+   (`openmotion.pro-run.v1`): inputs, config, timeline summary (`default`, `presetCounts`, paths), matting backend,
+   QA summary + per-preset statuses, heal accepted/iterations/overrides/historyPath, output path. Also copied into workDir.
+   `--work-dir` keeps `audio-timeline.json`, `matting/`, `site/`, `renders/`, `qa/`, `heal-history.json`, `cache.json`
+   (`mattingSig`, `framesSig`, `audioSig` based on file path/size/mtime + fps/width/mode; `--no-cache` bypasses).
+6. **`--check-deps`** — probes ffmpeg, ffprobe, python, cv2, rembg (isnet-anime), rife-ncnn-vulkan; prints OK/MISSING plus exact
+   install commands (`--json` for machine-readable). `--dry-run` prints the resolved config + steps without touching inputs.
+
+**End-to-end run** (`pro-demo/e2e`): Tsaritsa 5.0–8.0 s cut → 640x360, 30 fps, 90 frames; sync-track drop slice 3.5–7.5 s
+as `--audio`; `--matting auto --max-heal 3`. Matting backend `grabcut`, alphaMean 0.3743. Timeline: 7 entries
+(5 hardImpact, 2 parallax25D). Iteration 0 → warnings; heal overrides: hardImpact bloomIntensityMul 0.6021, threshold +0.08,
+exposure 0.7776; parallax25D bloomIntensityMul 0.767, threshold +0.08, exposure 0.97 → iteration 1: **9/9 QA frames PASS**,
+accepted in **2 iterations**. Output `e2e/result/pro-demo-pro.mp4`: 640x360, 30 fps, 3.0 s, H.264 + AAC (FFmpeg mux);
+`e2e/result/manifest.json` (also `e2e/work/manifest.json`) links timeline, QA report, heal history and overrides.
+(Note: HyperFrames refuses to render when %TEMP% has < ~1 GB — TEMP was redirected to another drive for the run.)
+
+**Tests**: `tests/cloud/openmotion-pro.test.ts` (4 pass) — parser/config flags+defaults+workDir, `--dry-run` plan JSON,
+`buildDefaultTimeline` contiguity/balance/coverage, `--check-deps --json` includes all six checks with install hints.
