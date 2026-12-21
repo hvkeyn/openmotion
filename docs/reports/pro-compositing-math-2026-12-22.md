@@ -132,3 +132,45 @@ Still not implemented: optical-flow slow motion (RIFE/FILM external), multi-leve
 - **Stage-3 demo**: `pro-demo3.mp4` — 960x540, 30 fps, 8 s, 14.3 s render: 2 s each of
   hardImpact → smoothFlow → neonAnime → parallax25D over the 120 real frames + alpha character with
   wrap pyramid and DOF in parallax25D; contact sheet `sheet4.jpg`. Builder: `pro-demo/build3.mjs`.
+
+## Stage 4: automatic visual QA (`pro-qa.mjs`)
+
+`analyzeFrame(rgba, { width, height, mask, preset, peak, thresholds })` runs four checks on one RGBA
+buffer (mask = foreground alpha, w*h bytes; pass `peak:true` for impact frames to allow more clipping):
+
+- **Highlight Clipping** — share of pixels with luma > 0.98 vs `clipShare` (5%) / `impactClipShare` (25%)
+  -> `BLOOM_OVEREXPOSURE` ("lower bloomIntensity or raise bloomThreshold").
+- **Edge Integration / Wrap Contrast** — along alpha `0.05 < a < 0.95`, sample ±4 px along the mask
+  gradient, mean/p90 luma jump and colour distance -> `HARSH_CUTOUT` (>0.32 luma or >0.45 colour;
+  recommendation: increase wrapIntensity/wrapSize).
+- **Border Integrity** — outer 2 px ring: dark/transparent share >2% or border/interior brightness
+  <0.45 -> `BORDER_ARTIFACT` (check mirrorUV at extreme zoom/shake).
+- **Dynamic Range** — luma p10/p90: range <0.25 -> `FLAT_CONTRAST`, p90 <0.22 -> `DARK_FRAME`,
+  p10 >0.86 -> `WASHED_OUT`. Report also carries clipShare, border/inner means, p10/p50/p90 and edge stats.
+
+`auditFrames(framesDir, presetTimeline)` reads `index.json` (`{width,height,mask?,frames:[{file,t}]}` with
+raw `.rgba` files) and `timeline.json` (`[{preset,start,end,peak?}]`), maps a frame time to its preset and
+returns `{schema:'openmotion.qa-report.v1', frames:[...], presets:{name:{status:'PASS'|'WARN', frames, warnFrames,
+codes, clipShareMax, edgeContrastMax, dynamicRangeMin}}, summary}`. CLI: `node pro-qa.mjs <framesDir> [--out qa-report.json]`.
+
+### Wiring into the main scene generator
+
+1. A HyperFrames composition imports `pro-presets.mjs` (+ `pro-math.mjs`, `pro-compositor.mjs`) in a
+   `<script type="module">`; the timeline's `onUpdate` calls `renderAt(t)`; each segment does
+   `const o = PRO_PRESETS[name].evaluate(p, { width: W, height: H }); comp.render({ time: t, mix, ...o })`.
+2. After render, extract key frames (`ffmpeg -ss t -i out.mp4 -frames:v 1 -f rawvideo -pix_fmt rgba t.rgba`),
+   write `index.json` + `timeline.json` (and optional `mask.rgba` from the foreground PNG alpha), then run
+   `auditFrames(framesDir, timeline)` and save `qa-report.json`.
+3. Gate: all presets PASS -> accept; WARN -> surface the codes (it is a heuristic, not a verdict on taste).
+   Thresholds are per-call overridable (`thresholds`), defaults in `DEFAULT_THRESHOLDS`.
+
+### Stage-4 audit on pro-demo3.mp4 (14 key frames, 960x540)
+
+`H:\PROJECTS\_research\pro-demo\qa-report.json`: 8 PASS, 6 WARN.
+- `hardImpact` WARN — BORDER_ARTIFACT at 0.4 s (border dark share 6.0%) and 0.6 s (3.4%), border/interior 0.97.
+- `smoothFlow` WARN — BLOOM_OVEREXPOSURE at 2.3 s: 18.9% pixels luma > 0.98 (limit 5%).
+- `neonAnime` WARN — BLOOM_OVEREXPOSURE at 4.3/4.8/5.4 s (~6% clipped).
+- `parallax25D` PASS.
+The checks found real tuning targets: reduce shake exposure at the frame border in hardImpact, lower
+bloomIntensity / raise bloomThreshold in smoothFlow and neonAnime. Edge contrast was low everywhere
+(0.04–0.08): Light Wrap integration looks smooth on these frames.
