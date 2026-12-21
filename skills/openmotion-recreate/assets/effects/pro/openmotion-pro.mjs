@@ -13,6 +13,7 @@ import { decodeAudio, analyzeAudio, buildAudioTimeline } from './pro-audio.mjs';
 import { auditFrames } from './pro-qa.mjs';
 import { renderWithSelfHealing } from './pro-healer.mjs';
 import { resolveTimelineAt, applyStyleToTimeline, PRO_STYLES } from './pro-presets.mjs';
+import { retimeWithRife, rifeCacheSignature, defaultRifePaths } from './rife-velocity.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../../../../..');
@@ -36,7 +37,7 @@ export function resolveRenderTempDir(workDir, { minFreeGB = 5, tmpdirPath = tmpd
 
 export function parseProArgs(argv) {
   const out = { video: null, audio: null, out: null, fps: 30, width: 1280, matting: 'auto', maxHeal: 3, workDir: null,
-    model: null, python: null, rife: null, style: 'default', checkDeps: false, dryRun: false, json: false, noCache: false };
+    model: null, python: null, rife: null, style: 'default', velocity: 'off', slowmoFactor: 0.3, checkDeps: false, dryRun: false, json: false, noCache: false };
   const map = { '--video': 'video', '--audio': 'audio', '--out': 'out', '--work-dir': 'workDir', '--model': 'model', '--python': 'python', '--rife': 'rife' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -49,11 +50,15 @@ export function parseProArgs(argv) {
     else if (a === '--max-heal') out.maxHeal = Number(argv[++i]);
     else if (a === '--matting') out.matting = argv[++i];
     else if (a === '--style') out.style = argv[++i];
+    else if (a === '--velocity') out.velocity = argv[++i];
+    else if (a === '--slowmo-factor') out.slowmoFactor = Number(argv[++i]);
     else if (map[a]) out[map[a]] = argv[++i];
     else if (a.startsWith('--')) throw new Error('Unknown flag: ' + a);
   }
   if (!['auto', 'none'].includes(out.matting)) throw new Error('--matting must be auto or none');
   if (!PRO_STYLES.includes(out.style)) throw new Error('--style must be one of ' + PRO_STYLES.join('|'));
+  if (!['auto', 'off'].includes(out.velocity)) throw new Error('--velocity must be auto or off');
+  if (!(out.slowmoFactor > 0.05 && out.slowmoFactor <= 1)) throw new Error('--slowmo-factor must be in (0.05, 1]');
   if (!Number.isFinite(out.fps) || out.fps <= 0) throw new Error('--fps must be a positive number');
   if (!Number.isFinite(out.width) || out.width < 64) throw new Error('--width must be >= 64');
   if (!Number.isInteger(out.maxHeal) || out.maxHeal < 1 || out.maxHeal > 10) throw new Error('--max-heal must be an integer 1..10');
@@ -66,6 +71,7 @@ export function buildRunConfig(args) {
   const workDir = args.workDir ? path.resolve(args.workDir) : path.join(path.dirname(out), path.basename(out).replace(/\.mp4$/i, '') + '.work');
   return { schema: PRO_RUN_SCHEMA, video, audio, out, workDir, fps: args.fps ?? 30, width: args.width ?? 1280,
     matting: args.matting ?? 'auto', maxHeal: args.maxHeal ?? 3, model: args.model || 'auto', style: args.style || 'default',
+    velocity: args.velocity || 'off', slowmoFactor: args.slowmoFactor ?? 0.3,
     dryRun: Boolean(args.dryRun), noCache: Boolean(args.noCache) };
 }
 
@@ -123,11 +129,15 @@ export function checkDeps({ python, ffmpeg, ffprobe, rife } = {}) {
     rembgok = (t.stdout || '').trim() === 'True'; rembgdetail = rembgok ? 'rembg installed (first run downloads isnet-anime.onnx)' : 'not installed'; }
   checks.push({ name: 'rembg (isnet-anime)', ok: rembgok, detail: rembgdetail,
     install: 'python -m pip install "rembg[cpu]" onnxruntime pillow   →   then use --model isnet-anime (first call downloads ~176 MB into ~/.u2net)' });
-  const rifeBin = rife || process.env.RIFE_BIN || 'rife-ncnn-vulkan';
-  const rt = spawnSync(rifeBin, ['-h'], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
-  const rifeok = rt.status === 0 || /rife/i.test((rt.stdout || '') + (rt.stderr || ''));
-  checks.push({ name: 'rife-ncnn-vulkan', ok: rifeok, detail: rifeok ? 'available' : 'not found (optional: only for optical-flow slow motion)',
-    install: 'download https://github.com/nihui/rife-ncnn-vulkan/releases and add the folder to PATH, or set RIFE_BIN=<path to rife-ncnn-vulkan>' });
+  const rifeDefaults = defaultRifePaths();
+  const rifeBin = rife || process.env.RIFE_BIN || rifeDefaults.exe;
+  const rifeModel = process.env.RIFE_MODEL || rifeDefaults.model;
+  let rifeok = false, rifeDetail = 'not found (optional: only for optical-flow slow motion)';
+  if (rifeBin && existsSync(rifeBin)) { rifeok = true; rifeDetail = 'rife-ncnn-vulkan (Vulkan GPU) + model ' + path.basename(rifeModel); }
+  else { const rt = spawnSync(rifeBin || 'rife-ncnn-vulkan', ['-h'], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
+    rifeok = rt.status === 0 || /rife/i.test((rt.stdout || '') + (rt.stderr || '')); if (rifeok) rifeDetail = 'rife-ncnn-vulkan on PATH'; }
+  checks.push({ name: 'rife-ncnn-vulkan', ok: rifeok, detail: rifeDetail,
+    install: 'download https://github.com/nihui/rife-ncnn-vulkan/releases (Windows zip), unzip and set RIFE_BIN=<path to rife-ncnn-vulkan.exe> / RIFE_MODEL=<model dir>; the v4.6 model is used for custom interpolation counts' });
   const core = checks.filter(c => ['ffmpeg', 'python', 'cv2'].includes(c.name)).every(c => c.ok);
   return { ready: core, checks };
 }
@@ -221,14 +231,33 @@ export async function runPipeline(config) {
   const cacheFile = path.join(workDir, 'cache.json');
   let cache = existsSync(cacheFile) ? JSON.parse(readFileSync(cacheFile, 'utf8')) : {};
   if (config.noCache) cache = {};
-  const baseSig = sha([fileSig(video), fps, width, matting, config.model || 'auto'].join('|'));
+  let videoForLayers = video, velocityInfo = null;
+  if ((config.velocity || 'off') === 'auto') {
+    const tlFileEarly = path.join(workDir, 'audio-timeline.json');
+    let vt;
+    if (audioSource) {
+      if (cache.velocityTimelineSig === fileSig(audioSource) && existsSync(tlFileEarly)) vt = JSON.parse(readFileSync(tlFileEarly, 'utf8'));
+      else { vt = buildAudioTimeline(analyzeAudio(decodeAudio(audioSource, ffmpeg), 44100)); vt.audioSource = audioSource; vt.default = false; writeFileSync(tlFileEarly, JSON.stringify(vt, null, 1)); cache.velocityTimelineSig = fileSig(audioSource); }
+    } else vt = buildDefaultTimeline(Number(probe?.format?.duration || 3));
+    const rifeSig = rifeCacheSignature({ video: fileSig(video), fps, width, slowmoFactor: config.slowmoFactor ?? 0.3, dedup: 0.012, factor: 4,
+      peaks: (vt.timeline || []).map(e => e.preset + ':' + e.peak).join(',') });
+    const rifeDir = path.join(workDir, 'retime'), rifePlan = path.join(rifeDir, 'rife-plan.json');
+    if (cache.rifeSig === rifeSig && existsSync(path.join(rifeDir, 'retimed.mp4')) && existsSync(rifePlan)) velocityInfo = JSON.parse(readFileSync(rifePlan, 'utf8'));
+    else {
+      const r = retimeWithRife({ video, audioTimeline: vt, outDir: rifeDir, fps, slowmoFactor: config.slowmoFactor ?? 0.3, dedupThreshold: 0.012, factor: 4, ffmpeg });
+      velocityInfo = r.plan; cache.rifeSig = rifeSig; writeFileSync(cacheFile, JSON.stringify(cache, null, 1));
+      console.log(`RIFE retime: ${r.frameCount} frames, unique ${r.uniqueFrames}, duplicates ${r.duplicateFrames}, pool ${r.poolCount}`);
+    }
+    videoForLayers = path.join(rifeDir, 'retimed.mp4');
+  }
+  const baseSig = sha([fileSig(videoForLayers), fps, width, matting, config.model || 'auto', config.velocity || 'off', config.style || 'default'].join('|'));
 
   let layers = null, W, H, frames;
   if (matting === 'auto') {
     const matDir = path.join(workDir, 'matting'), manifestPath = path.join(matDir, 'layers-manifest.json');
     if (cache.mattingSig !== baseSig || !existsSync(manifestPath)) {
       rmSync(matDir, { recursive: true, force: true });
-      const m = spawnSync(process.execPath, [path.join(HERE, 'pro-matting.mjs'), video, '--out', matDir, '--model', config.model || 'auto', '--fps', String(fps), '--width', String(width), '--py', python], { stdio: 'inherit' });
+      const m = spawnSync(process.execPath, [path.join(HERE, 'pro-matting.mjs'), videoForLayers, '--out', matDir, '--model', config.model || 'auto', '--fps', String(fps), '--width', String(width), '--py', python], { stdio: 'inherit' });
       if (m.status !== 0) throw new Error('pro-matting failed');
       cache.mattingSig = baseSig;
     }
@@ -239,7 +268,7 @@ export async function runPipeline(config) {
     const framesDir = path.join(siteDir, 'frames');
     if (cache.framesSig !== baseSig || !existsSync(path.join(framesDir, 'frame-0001.jpg'))) {
       rmSync(framesDir, { recursive: true, force: true }); mkdirSync(framesDir, { recursive: true });
-      const r = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', video, '-vf', `fps=${fps},scale=${width}:-2`, path.join(framesDir, 'frame-%04d.jpg')], { encoding: 'utf8' });
+      const r = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', videoForLayers, '-vf', `fps=${fps},scale=${width}:-2`, path.join(framesDir, 'frame-%04d.jpg')], { encoding: 'utf8' });
       if (r.status !== 0) throw new Error('ffmpeg frame extract failed: ' + String(r.stderr).slice(0, 200));
       cache.framesSig = baseSig;
     }
@@ -296,6 +325,8 @@ export async function runPipeline(config) {
     qa: { reportPath: 'qa/qa-report.json', finalReportPath: 'qa-report-final.json', summary: result.report?.summary ?? null,
       presets: Object.fromEntries(Object.entries(result.report?.presets ?? {}).map(([k, v]) => [k, { status: v.status, codes: v.codes }])) },
     heal: { accepted: result.accepted, iterations: result.iterations, overrides: result.overrides, historyPath: 'heal-history.json' },
+    velocity: velocityInfo ? { planPath: 'retime/rife-plan.json', sourceFrames: velocityInfo.sourceFrames, uniqueFrames: velocityInfo.uniqueFrames,
+      duplicateFrames: velocityInfo.duplicateFrames, poolCount: velocityInfo.poolCount, factor: velocityInfo.factor, slowmoFactor: velocityInfo.slowmoFactor } : null,
     renderTemp, output: out };
   writeFileSync(path.join(path.dirname(out), 'manifest.json'), JSON.stringify(manifest, null, 1));
   writeFileSync(path.join(workDir, 'manifest.json'), JSON.stringify(manifest, null, 1));

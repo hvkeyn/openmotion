@@ -34,7 +34,7 @@ export function isLocalRequest(req: { socket?: { remoteAddress?: string }; remot
 /** Arguments for spawning reference_combine.mjs (pure, testable). `--audio` is forwarded when provided. */
 export function buildLocalProRenderArgs(input: { repoRoot: string; videoPath: string; audioPath?: string | null; outDir: string; pro: ReturnType<typeof normalizeProMode> }): string[] {
   const cli = path.join(input.repoRoot, 'skills/openmotion-recreate/scripts/reference_combine.mjs');
-  const args = [cli, input.videoPath, '--out', input.outDir, '--render', '--pro', '--style', input.pro.style, '--matting', input.pro.matting, '--max-heal', String(input.pro.maxHeal)];
+  const args = [cli, input.videoPath, '--out', input.outDir, '--render', '--pro', '--style', input.pro.style, '--matting', input.pro.matting, '--max-heal', String(input.pro.maxHeal), '--velocity', input.pro.velocity ?? 'off'];
   if (input.audioPath) args.push('--audio', input.audioPath);
   return args;
 }
@@ -241,4 +241,5 @@ export function createLocalProRenderBridge(options: LocalProBridgeOptions = {}):
   const bridge = new LocalProRenderBridge(options);
   return { handle: bridge.handle, bridge };
 }
+
 

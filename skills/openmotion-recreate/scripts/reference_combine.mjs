@@ -1,6 +1,6 @@
 ﻿#!/usr/bin/env node
 /** Reference combine: one command from a reference video to an editable HyperFrames skeleton.
- * Usage: node reference_combine.mjs <video> --out <dir> [--render] [--diff] [--pro] [--style default|cyberpunk|vhs|romantic] [--matting auto|none] [--max-heal 3] [--audio track]
+ * Usage: node reference_combine.mjs <video> --out <dir> [--render] [--diff] [--pro] [--style default|cyberpunk|vhs|romantic] [--matting auto|none] [--max-heal 3] [--audio track] [--velocity auto|off]
  * Steps: reference profile -> per-frame luma peaks -> preset suggestions -> edit plan ->
  * stills-and-effects project (index.html) -> optional render and hyperframes diff.
  * The project is a timing/effect skeleton for the user's own footage, not a content rebuild. */
@@ -16,7 +16,7 @@ const effectsScript = path.join(here, '../assets/effects/amv-effects.js');
 const catalogPath = path.join(here, '../assets/effects/amv-core.json');
 
 function parseArgs(argv) {
-  const options = { video: undefined, out: undefined, render: false, diff: false, pro: false, style: 'default', matting: 'auto', maxHeal: 3 };
+  const options = { video: undefined, out: undefined, render: false, diff: false, pro: false, style: 'default', matting: 'auto', maxHeal: 3, velocity: 'off' };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--out') options.out = argv[++i];
     else if (argv[i] === '--render') options.render = true;
@@ -26,6 +26,7 @@ function parseArgs(argv) {
     else if (argv[i] === '--matting') options.matting = argv[++i];
     else if (argv[i] === '--max-heal') options.maxHeal = Number(argv[++i]);
     else if (argv[i] === '--audio') options.audio = argv[++i];
+    else if (argv[i] === '--velocity') options.velocity = argv[++i];
     else if (argv[i] === '--help' || argv[i] === '-h') options.help = true;
     else if (!argv[i].startsWith('--') && !options.video) options.video = argv[i];
     else throw new Error('Unknown argument: ' + argv[i]);
@@ -117,7 +118,7 @@ ${lines.join('\n')}
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help || !options.video || !options.out) {
-    console.log('Usage: node reference_combine.mjs <video> --out <dir> [--render] [--diff] [--pro] [--style default|cyberpunk|vhs|romantic] [--matting auto|none] [--max-heal 3] [--audio track]');
+    console.log('Usage: node reference_combine.mjs <video> --out <dir> [--render] [--diff] [--pro] [--style default|cyberpunk|vhs|romantic] [--matting auto|none] [--max-heal 3] [--audio track] [--velocity auto|off]');
     process.exitCode = options.help ? 0 : 1; return;
   }
   const out = path.resolve(options.out);
@@ -139,7 +140,7 @@ async function main() {
   const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
   const suggestions = suggestPresets(profile, catalog);
   writeFileSync(path.join(out, 'suggestions.json'), JSON.stringify(suggestions, null, 1));
-  const pro = { enabled: Boolean(options.pro), style: options.style || 'default', matting: options.matting || 'auto', maxHeal: Number(options.maxHeal || 3) };
+  const pro = { enabled: Boolean(options.pro), style: options.style || 'default', matting: options.matting || 'auto', maxHeal: Number(options.maxHeal || 3), velocity: options.velocity === 'auto' ? 'auto' : 'off' };
   const plan = buildEditPlan(profile, suggestions, pro);
   writeFileSync(path.join(out, 'edit-plan.json'), JSON.stringify(plan, null, 1));
 
@@ -179,6 +180,7 @@ async function main() {
       mkdirSync(proDir, { recursive: true });
       const proResult = spawnSync(process.execPath, [proCli, '--video', video, '--out', path.join(proDir, 'result.mp4'), '--fps', String(fps),
         '--width', String(profile.source.width), '--matting', pro.matting, '--style', pro.style, '--max-heal', String(pro.maxHeal),
+        '--velocity', pro.velocity,
         ...(options.audio ? ['--audio', path.resolve(options.audio)] : []),
         '--work-dir', path.join(proDir, 'work')], { stdio: 'inherit', windowsHide: true });
       if (proResult.status !== 0) throw new Error('openmotion-pro render failed (exit ' + proResult.status + ')');
@@ -207,5 +209,6 @@ async function main() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch(error => { console.error('REFERENCE_COMBINE_ERROR: ' + (error?.message ?? error)); process.exitCode = 1; });
 }
+
 
 

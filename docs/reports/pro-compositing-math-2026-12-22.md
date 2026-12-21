@@ -433,3 +433,43 @@ the pro CLI is `skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs
   (history lost on dev-server restart); the child inherits the developer's env, so `OPENMOTION_PYTHON`/ffmpeg paths must be
   configured as for the CLI. The UI reads `openmotion.pro-run.v1` from the bridge's `done` event; manifests from other machines can
   still be imported with "Load QA manifest".
+
+## Stage 12: RIFE optical-flow retiming and beat-driven speed ramps
+
+- **Engine**: installed `rife-ncnn-vulkan` 20221029 (Windows, Vulkan GPU; RTX 3060) at
+  `H:\PROJECTS\_tools\rife-ncnn-vulkan\rife-ncnn-vulkan-20221029-windows\`. The bundle ships the `rife-v4.6` and
+  `rife-anime` models. Custom `-n` interpolation counts are accepted only by v4 models, so the pipeline uses
+  **rife-v4.6**. The Python Practical-RIFE **v4.25/v4.26 weights are Google-Drive hosted and were not downloaded** -
+  this remains a known limitation (no `.pkl` in the repo). `defaultRifePaths()` resolves `RIFE_BIN` / `RIFE_HOME` /
+  `RIFE_MODEL`; `openmotion-pro.mjs --check-deps` reports `rife-ncnn-vulkan (Vulkan GPU) + model rife-v4.6` as OK.
+- **`rife-velocity.mjs`** rewritten from planner to a working retiming engine:
+  - `dedupeGrayFrames(frames, threshold=0.012)` - anime frame dedup by normalized grey MAE against the last unique phase
+    (67 unique of 90 frames in the E2E clip, 23 duplicates).
+  - `buildBeatSpeedCurve(audioTimeline, {fps, slowmoFactor, whipFactor=2.2, leadFrames=4})` - output-time keypoints:
+    soft-in-out bezier acceleration from 1x to 2.2x during the 4 frames before every `hardImpact` peak, drop to
+    `slowmoFactor` (0.3) over 1.5 frames, hold 0.16 s, bezier back to 1x before the next beat; each keypoint carries the
+    integral `sourceTime`.
+  - `retimeWithRife(...)`: FFmpeg frames -> dedup -> RIFE on unique phases (`-n (unique-1)*4+1`) -> pool ->
+    integral sampling `poolIndexForSourceFrame(sourceFrame, uniqueIndices, poolCount)` -> `frames/frame-XXXX.png` +
+    `retimed.mp4` + `rife-plan.json` (`openmotion.rife-plan.v1`, schedule: out, t, speed, sourceTime, sourceFrame, poolFrame)
+    + `rife-timeline.json`. `rifeCacheSignature(...)` is the deterministic `rifeSig` stored in `cache.json`.
+  - CLI: `node rife-velocity.mjs <video> --out <dir> --audio-timeline <json> [--fps 30] [--slowmo-factor 0.3]
+    [--dedup-threshold 0.012] [--factor 4] [--rife exe] [--model dir]`.
+- **`openmotion-pro.mjs`**: new flags `--velocity auto|off` (default `off`) and `--slowmo-factor <float>` (default 0.3).
+  With `auto`, audio timeline (or the default 1.5 s cycle when silent) drives the speed curve and the retime runs
+  **before matting/frames/ProCompositor** (`workDir/retime/retimed.mp4` becomes the video for `pro-matting` and frame
+  extraction). `cache.rifeSig` skips recomputation. Manifest gains `velocity {planPath, sourceFrames, uniqueFrames,
+  duplicateFrames, poolCount, factor, slowmoFactor}` and config carries `velocity`/`slowmoFactor`.
+- **Propagation**: `shared/pro-mode.ts` ProMode has `velocity: 'auto'|'off'` (default off, normalize), `reference_combine.mjs`
+  accepts `--velocity` and forwards it to openmotion-pro, the local bridge spawn args include `--velocity`, Studio
+  `ProRenderPanel` has a Velocity select (off / auto (RIFE)) persisted with the other pro settings.
+- **E2E** (`e2e/result/pro-demo-rife.mp4`): same Tsaritsa 3 s / 640x360 / 90 frames clip with audio,
+  `--velocity auto --slowmo-factor 0.3 --matting auto --model isnet-anime --max-heal 3`: RIFE `90 -> 67 unique` frames,
+  23 duplicates removed, **pool 265** (x4), 5 hardImpact peaks `[0.499, 0.998, 1.498, 1.997, 2.496]`, speed at peaks
+  ~2.16 with slow-mo hold 0.30 after each; QA **9/9 PASS in 2 iterations** (matting provider CUDAExecutionProvider).
+  Frame-by-frame visual smoothness was not reviewed in this pass - the numbers above are the plan/QA verification.
+- **Tests**: `tests/cloud/rife-velocity.test.ts` (5 pass) - beat speed curve whip/slow-mo/return + monotonic integral,
+  slowmoFactor & sampling, grey dedup, pool index mapping, cache signature determinism/change. Affected suites
+  (rife, openmotion-pro, local-pro-render, pro-presets, pro-healer, pro-qa) **30 pass**.
+  `npm run typecheck:cloud`, `npm run typecheck:studio`, `npm run check` PASS; `npm run build:studio` PASS
+  (`built in 36.79s`).

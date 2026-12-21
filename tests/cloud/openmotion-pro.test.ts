@@ -1,4 +1,4 @@
-import test from 'node:test';
+﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -73,7 +73,7 @@ test('--check-deps reports every component with install commands', () => {
 test('pro-mode config is normalized, attached to the edit-plan manifest and summarized for the main project manifest', () => {
   assert.deepEqual(normalizeProMode(undefined), DEFAULT_PRO_MODE);
   const config = normalizeProMode({ enabled: true, style: 'cyberpunk', matting: 'none', maxHeal: 99 });
-  assert.deepEqual(config, { enabled: true, style: 'cyberpunk', matting: 'none', maxHeal: 5 });
+  assert.deepEqual(config, { enabled: true, style: 'cyberpunk', matting: 'none', maxHeal: 5, velocity: 'off' });
   assert.equal(normalizeProMode({ enabled: true, style: 'bogus', matting: 'x', maxHeal: 'oops' }).style, 'default');
   assert.equal(normalizeProMode({ enabled: true, style: 'bogus' }).maxHeal, 3);
   const plan: any = buildEditPlan({ source: { video: '/x.mp4' } }, { style: {}, suggestions: [] }, config);
@@ -104,3 +104,4 @@ test('resolveRenderTempDir redirects TEMP into the work dir only when the system
     assert.ok(existsSync(tight.tempDir), 'work-dir tmp folder is created');
   } finally { rmSync(workDir, { recursive: true, force: true }); }
 });
+

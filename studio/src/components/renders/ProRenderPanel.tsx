@@ -3,17 +3,19 @@ import { Button } from "open-design-ui/button";
 
 export type ProRenderStyle = "default" | "cyberpunk" | "vhs" | "romantic";
 export type ProRenderMatting = "auto" | "none";
+export type ProRenderVelocity = "auto" | "off";
 
 export interface ProRenderConfig {
   enabled: boolean;
   style: ProRenderStyle;
   matting: ProRenderMatting;
   maxHeal: number;
+  velocity: ProRenderVelocity;
 }
 
 const SETTINGS_KEY = "openmotion.pro.settings.v1";
 const REPORT_KEY = "openmotion.pro.lastReport.v1";
-const DEFAULT_CONFIG: ProRenderConfig = { enabled: false, style: "default", matting: "auto", maxHeal: 3 };
+const DEFAULT_CONFIG: ProRenderConfig = { enabled: false, style: "default", matting: "auto", maxHeal: 3, velocity: "off" };
 const LOCAL_PRO_API = "/api/local/pro-render";
 
 function readConfig(): ProRenderConfig {
@@ -25,6 +27,7 @@ function readConfig(): ProRenderConfig {
       style: ["default", "cyberpunk", "vhs", "romantic"].includes(String(parsed.style)) ? (parsed.style as ProRenderStyle) : "default",
       matting: parsed.matting === "none" ? "none" : "auto",
       maxHeal: Math.max(1, Math.min(5, Number(parsed.maxHeal) || 3)),
+      velocity: parsed.velocity === "auto" ? "auto" : "off",
     };
   } catch {
     return DEFAULT_CONFIG;
@@ -174,6 +177,13 @@ export function ProRenderPanel() {
         <label className="flex items-center gap-1">Max heal
           <input aria-label="Pro max heal" type="number" min={1} max={5} className="w-14 rounded-md border border-border bg-surface px-1.5 py-0.5 text-text-1"
             value={config.maxHeal} onChange={event => setConfig({ ...config, maxHeal: Math.max(1, Math.min(5, Number(event.target.value) || 1)) })} />
+        </label>
+        <label className="flex items-center gap-1">Velocity
+          <select aria-label="Pro velocity" className="rounded-md border border-border bg-surface px-1.5 py-0.5 text-text-1"
+            value={config.velocity} onChange={event => setConfig({ ...config, velocity: event.target.value as ProRenderVelocity })}>
+            <option value="off">off</option>
+            <option value="auto">auto (RIFE)</option>
+          </select>
         </label>
       </div>
       <div className="mt-2 flex items-center gap-2">
