@@ -1,4 +1,5 @@
-import { useEffect, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { Button } from "open-design-ui/button";
 
 export type ProRenderStyle = "default" | "cyberpunk" | "vhs" | "romantic";
 export type ProRenderMatting = "auto" | "none";
@@ -13,6 +14,7 @@ export interface ProRenderConfig {
 const SETTINGS_KEY = "openmotion.pro.settings.v1";
 const REPORT_KEY = "openmotion.pro.lastReport.v1";
 const DEFAULT_CONFIG: ProRenderConfig = { enabled: false, style: "default", matting: "auto", maxHeal: 3 };
+const LOCAL_PRO_API = "/api/local/pro-render";
 
 function readConfig(): ProRenderConfig {
   try {
@@ -35,6 +37,16 @@ function readReport(): any {
 
 function pct(passed: number, total: number): string { return total > 0 ? `${Math.round((passed / total) * 100)}%` : "—"; }
 
+/** Map a reference_combine / openmotion-pro output line to a compact stage label for the live status. */
+export function proStageForLog(line: string): string | null {
+  if (/layers:|layers manifest|matting worker|isnet-anime|rembg|grabcut|birefnet|alphaMean/i.test(line)) return "Matting (CUDA)";
+  if (/audio timeline|audio analysis|pro-audio|bpm/i.test(line)) return "Audio Sync";
+  if (/QA iter|qa:/.test(line)) return "QA Audit";
+  if (/PRO RUN|heal result|heal result accepted/i.test(line)) return "Self-healing";
+  if (/iter-\d+|rendering site|Render complete|rendered in/i.test(line)) return "Render";
+  return null;
+}
+
 /** Compact QA + self-healing summary from an openmotion.pro-run.v1 manifest. */
 export function ProRunSummary({ manifest }: { manifest: any }) {
   if (!manifest) return null;
@@ -55,11 +67,32 @@ export function ProRunSummary({ manifest }: { manifest: any }) {
   );
 }
 
-/** Pro-mode render controls and last-run QA/Self-Healing summary (settings persisted locally). */
+function isLocalStudio(): boolean {
+  if (typeof window === "undefined") return false;
+  const host = window.location.hostname;
+  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+}
+
+/** Pro-mode render controls, local GPU bridge launcher and last-run QA/Self-Healing summary. */
 export function ProRenderPanel() {
   const [config, setConfig] = useState<ProRenderConfig>(readConfig);
   const [manifest, setManifest] = useState<any>(readReport);
+  const [videoPath, setVideoPath] = useState("");
+  const [audioPath, setAudioPath] = useState("");
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [localState, setLocalState] = useState<"idle" | "starting" | "running" | "cancelling" | "done" | "error">("idle");
+  const [stage, setStage] = useState("");
+  const [lastLog, setLastLog] = useState("");
+  const [localError, setLocalError] = useState("");
+  const eventSourceRef = useRef<EventSource | null>(null);
+
   useEffect(() => { try { window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(config)); } catch { /* storage unavailable */ } }, [config]);
+  useEffect(() => () => { eventSourceRef.current?.close(); }, []);
+
+  const acceptManifest = (parsed: any) => {
+    setManifest(parsed);
+    try { window.localStorage.setItem(REPORT_KEY, JSON.stringify(parsed)); } catch { /* storage unavailable */ }
+  };
 
   const importManifest = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -69,12 +102,48 @@ export function ProRenderPanel() {
       try {
         const parsed = JSON.parse(String(reader.result));
         if (parsed?.schema !== "openmotion.pro-run.v1") throw new Error("Expected an openmotion.pro-run.v1 manifest");
-        setManifest(parsed);
-        try { window.localStorage.setItem(REPORT_KEY, JSON.stringify(parsed)); } catch { /* storage unavailable */ }
+        acceptManifest(parsed);
       } catch (error) { setManifest({ error: error instanceof Error ? error.message : "Invalid manifest" }); }
     };
     reader.readAsText(file);
   };
+
+  const startLocal = async () => {
+    setLocalError(""); setStage(""); setLastLog(""); setLocalState("starting"); setJobId(null);
+    try {
+      const response = await fetch(LOCAL_PRO_API, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ videoPath, audioPath: audioPath.trim() ? audioPath : undefined, pro: config }) });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) { setLocalState("error"); setLocalError(String(payload.message ?? payload.error ?? `HTTP ${response.status}`)); return; }
+      const id = String(payload.jobId ?? ""); setJobId(id); setLocalState("running"); setStage("Starting local GPU render…");
+      const source = new EventSource(`${LOCAL_PRO_API}/${encodeURIComponent(id)}/stream`);
+      eventSourceRef.current = source;
+      source.addEventListener("log", (event) => {
+        try { const data = JSON.parse((event as MessageEvent).data); const line = String(data.line ?? ""); setLastLog(line);
+          const next = proStageForLog(line); if (next) setStage(next);
+        } catch { /* non-JSON log line */ }
+      });
+      source.addEventListener("done", (event) => {
+        try { const data = JSON.parse((event as MessageEvent).data); if (data.manifest) acceptManifest(data.manifest); setStage("Done"); setLocalState("done"); }
+        catch { setLocalState("error"); setLocalError("Malformed done event"); }
+        source.close(); eventSourceRef.current = null;
+      });
+      source.addEventListener("error", (event) => {
+        const message = (event as MessageEvent).data ? (() => { try { return String(JSON.parse((event as MessageEvent).data).message ?? "Local pro render failed"); } catch { return "Local pro render failed"; } })() : "";
+        if (message) { setLocalState("error"); setLocalError(message); setStage(""); source.close(); eventSourceRef.current = null; }
+      });
+    } catch (error) { setLocalState("error"); setLocalError(error instanceof Error ? error.message : "Local pro render request failed"); }
+  };
+
+  const cancelLocal = async () => {
+    if (!jobId) return;
+    setLocalState("cancelling");
+    try { await fetch(`${LOCAL_PRO_API}/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }); }
+    catch { setLocalError("Cancel request failed"); }
+  };
+
+  const localHost = isLocalStudio();
+  const busy = localState === "starting" || localState === "running" || localState === "cancelling";
 
   return (
     <section data-testid="pro-render-panel" className="mb-2 rounded-lg border border-border bg-surface p-2 text-step-12 text-text-2">
@@ -114,6 +183,28 @@ export function ProRenderPanel() {
         </label>
         <span className="text-text-3">openmotion.pro-run.v1</span>
       </div>
+      {localHost && (
+        <div className="mt-2 rounded-md border border-border p-2">
+          <div className="mb-1 font-medium text-text-1">Local GPU render</div>
+          <div className="flex flex-col gap-1">
+            <input aria-label="Source video path" data-testid="pro-local-video" placeholder="Absolute path to source video (mp4)" disabled={busy}
+              className="w-full rounded-md border border-border bg-surface px-1.5 py-0.5 text-text-1" value={videoPath} onChange={event => setVideoPath(event.target.value)} />
+            <input aria-label="Optional audio path" placeholder="Optional audio track path" disabled={busy}
+              className="w-full rounded-md border border-border bg-surface px-1.5 py-0.5 text-text-1" value={audioPath} onChange={event => setAudioPath(event.target.value)} />
+          </div>
+          <div className="mt-1 flex items-center gap-2">
+            <Button size="sm" variant="primary" data-testid="pro-local-start" disabled={busy || !videoPath.trim()} onClick={() => void startLocal()}>Render Locally (GPU)</Button>
+            {busy && <Button size="sm" variant="plain" data-testid="pro-local-cancel" disabled={!jobId} onClick={() => void cancelLocal()}>Cancel</Button>}
+          </div>
+          {localState !== "idle" && (
+            <div data-testid="pro-local-status" className="mt-1 text-text-2">
+              {localState === "running" && "● "}{localState === "done" ? "Done · " : localState === "error" ? "Error · " : localState === "cancelling" ? "Cancelling… " : ""}{stage || localState}
+              {localState === "running" && lastLog && <div className="truncate text-step-11 text-text-3" title={lastLog}>{lastLog}</div>}
+              {localError && <div className="text-red-600">{localError}</div>}
+            </div>
+          )}
+        </div>
+      )}
       <ProRunSummary manifest={manifest} />
     </section>
   );

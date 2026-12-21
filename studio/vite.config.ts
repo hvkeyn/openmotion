@@ -12,6 +12,7 @@ import {
 import { openmotionI18nPlugin } from './vite-i18n-plugin';
 import { studioPreviewAssets } from '../scripts/studio-preview-assets';
 import { mediaOrigin, mediaPrefix } from '../shared/repository-media';
+import { createLocalProRenderBridge } from '../src/routes/local-pro-render.ts';
 
 const local = (file: string) => fileURLToPath(new URL(file, import.meta.url));
 const previewAssets = [...studioPreviewAssets(local('..'))];
@@ -36,6 +37,15 @@ export default defineConfig({
           res.setHeader('Content-Type', types[path.extname(file)] || 'application/octet-stream');
           res.end(await readFile(local('../packages/design-system/' + file)));
         } catch (error) { next(error); }
+      });
+    },
+  }, {
+    name: 'openmotion-local-pro-render',
+    configureServer(server) {
+      const { handle } = createLocalProRenderBridge({ repoRoot: local('..') });
+      server.middlewares.use((req, res, next) => {
+        if ((req.url || '').startsWith('/api/local/pro-render')) { void handle(req as any, res as any); return; }
+        next();
       });
     },
   }, ...createSentryVitePlugins(process.env)],

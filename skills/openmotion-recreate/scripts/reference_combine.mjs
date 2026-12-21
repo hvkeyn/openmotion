@@ -1,6 +1,6 @@
 ﻿#!/usr/bin/env node
 /** Reference combine: one command from a reference video to an editable HyperFrames skeleton.
- * Usage: node reference_combine.mjs <video> --out <dir> [--render] [--diff] [--pro] [--style default|cyberpunk|vhs|romantic] [--matting auto|none] [--max-heal 3]
+ * Usage: node reference_combine.mjs <video> --out <dir> [--render] [--diff] [--pro] [--style default|cyberpunk|vhs|romantic] [--matting auto|none] [--max-heal 3] [--audio track]
  * Steps: reference profile -> per-frame luma peaks -> preset suggestions -> edit plan ->
  * stills-and-effects project (index.html) -> optional render and hyperframes diff.
  * The project is a timing/effect skeleton for the user's own footage, not a content rebuild. */
@@ -25,6 +25,7 @@ function parseArgs(argv) {
     else if (argv[i] === '--style') options.style = argv[++i];
     else if (argv[i] === '--matting') options.matting = argv[++i];
     else if (argv[i] === '--max-heal') options.maxHeal = Number(argv[++i]);
+    else if (argv[i] === '--audio') options.audio = argv[++i];
     else if (argv[i] === '--help' || argv[i] === '-h') options.help = true;
     else if (!argv[i].startsWith('--') && !options.video) options.video = argv[i];
     else throw new Error('Unknown argument: ' + argv[i]);
@@ -116,7 +117,7 @@ ${lines.join('\n')}
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help || !options.video || !options.out) {
-    console.log('Usage: node reference_combine.mjs <video> --out <dir> [--render] [--diff] [--pro] [--style default|cyberpunk|vhs|romantic] [--matting auto|none] [--max-heal 3]');
+    console.log('Usage: node reference_combine.mjs <video> --out <dir> [--render] [--diff] [--pro] [--style default|cyberpunk|vhs|romantic] [--matting auto|none] [--max-heal 3] [--audio track]');
     process.exitCode = options.help ? 0 : 1; return;
   }
   const out = path.resolve(options.out);
@@ -178,6 +179,7 @@ async function main() {
       mkdirSync(proDir, { recursive: true });
       const proResult = spawnSync(process.execPath, [proCli, '--video', video, '--out', path.join(proDir, 'result.mp4'), '--fps', String(fps),
         '--width', String(profile.source.width), '--matting', pro.matting, '--style', pro.style, '--max-heal', String(pro.maxHeal),
+        ...(options.audio ? ['--audio', path.resolve(options.audio)] : []),
         '--work-dir', path.join(proDir, 'work')], { stdio: 'inherit', windowsHide: true });
       if (proResult.status !== 0) throw new Error('openmotion-pro render failed (exit ' + proResult.status + ')');
       const proManifestPath = path.join(proDir, 'manifest.json');
@@ -205,4 +207,5 @@ async function main() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch(error => { console.error('REFERENCE_COMBINE_ERROR: ' + (error?.message ?? error)); process.exitCode = 1; });
 }
+
 

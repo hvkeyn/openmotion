@@ -400,3 +400,36 @@ the pro CLI is `skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs
 - **Merge readiness / known gaps**: everything above is committed on `feat/version-change-manifest-v2`; cloud CI database
   tests were not run here (no PostgreSQL in this environment). The Studio panel configures and displays pro runs; it does
   not start the Node CLI GPU pipeline from the browser and requires importing the produced manifest for the QA summary.
+
+## Stage 11: local GPU bridge for Studio
+
+- **`src/routes/local-pro-render.ts`** — Node HTTP bridge for the Studio UI (mounted by the Vite dev middleware in
+  `studio/vite.config.ts`, not part of a production deployment):
+  - **localhost only**: `isLoopbackAddress()` / `isLocalRequest()` require the socket `remoteAddress` to be `127.0.0.1`,
+    `::1` or `::ffff:127.0.0.1` AND the Host header to be a loopback name (localhost / 127.0.0.1 / [::1]); otherwise 403 `LOCAL_ONLY`.
+  - **POST `/api/local/pro-render`** `{videoPath, audioPath?, outDir?, pro}`: validates files, `normalizeProMode(pro)`, a single
+    active GPU job (`409 BUSY` while one is running), spawns
+    `node `<repo>/skills/openmotion-recreate/scripts/reference_combine.mjs` <video> --out <outDir> --render --pro --style …
+    --matting … --max-heal … [--audio …]` with `cwd` = repo root and piped stdout/stderr, returns `202 {jobId}`.
+    `outDir` defaults to `os.tmpdir()/openmotion-pro-bridge/<jobId>`.
+  - **GET `/api/local/pro-render/:jobId/stream`** (SSE, `text/event-stream`): replays buffered lines then streams
+    `log {line}`, terminal `done {manifest, videoPath, editPlanPath}` (manifest = `openmotion.pro-run.v1` attached by
+    `reference_combine.mjs`) or `error {message, code}`; closes the stream at the end.
+  - **POST `/api/local/pro-render/:jobId/cancel`** releases the lock, marks the job cancelled, kills the child
+    (`taskkill /pid <pid> /T /F` + `child.kill()` on Windows, `SIGTERM` elsewhere) and broadcasts `error {code: CANCELLED}`.
+    `GET /api/local/pro-render` lists jobs (debug). `buildLocalProRenderArgs()` is a pure, tested builder.
+  - `reference_combine.mjs` gained `--audio <file>` and forwards it to `openmotion-pro.mjs`.
+- **Studio `ProRenderPanel.tsx`** (inside `ExportDialog` → Video tab): when the page host is localhost/127.0.0.1/::1 a new
+  "Local GPU render" block appears: video path, optional audio path, `Render Locally (GPU)` and `Cancel` (shared
+  `open-design-ui/button`), with live status from SSE (stage label from logs: Matting (CUDA) · Audio Sync · QA Audit ·
+  Self-healing · Render + last log line). On `done` the manifest is fed automatically into the existing `ProRunSummary`
+  (QA pass fraction, per-preset statuses, heal iterations/overrides, matting provider/ms/frame) and persisted to localStorage.
+- **Tests**: `tests/cloud/local-pro-render.test.ts` (3 pass) — loopback/Host validation incl. 403 LOCAL_ONLY, spawn-args parsing
+  for `--render --pro` incl optional `--audio`, lock: second start → 409 BUSY (no second spawn), cancel releases the lock and
+  allows the next job, missing video → 400 VIDEO_NOT_FOUND.
+- **Checks**: `npm run typecheck:cloud` PASS, `npm run typecheck:studio` PASS, `npm run check` PASS (shared Button required by the
+  design check), `npm run build:studio` PASS (`✓ built in 48.09s`).
+- **Limits**: the bridge lives only in the Vite dev server (localhost); the cloud API does not mount it. Jobs are in-memory
+  (history lost on dev-server restart); the child inherits the developer's env, so `OPENMOTION_PYTHON`/ffmpeg paths must be
+  configured as for the CLI. The UI reads `openmotion.pro-run.v1` from the bridge's `done` event; manifests from other machines can
+  still be imported with "Load QA manifest".
