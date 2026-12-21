@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""OpenMotion matting worker: foreground alpha + clean background plate per frame.
+
+Backend cascade (best -> lightest), chosen by --model (auto):
+  birefnet  RMBG-2.0 / BiRefNet via transformers  (needs torch + model weights)
+  rembg     rembg with isnet-anime (ONNX, anime-specialised)
+  grabcut   OpenCV GrabCut + guided-filter alpha refinement (no weights needed)
+Outputs fg/frame-XXXX.png (RGBA), bg/frame-XXXX.jpg (inpainted clean plate) and worker-result.json.
+"""
+import argparse, json, os, sys, time
+from pathlib import Path
+
+try:
+    import numpy as np
+    import cv2
+except Exception as error:  # pragma: no cover
+    print(json.dumps({"ok": False, "error": "numpy + OpenCV required: " + str(error)})); sys.exit(2)
+
+
+def guided_filter_alpha(img_bgr, alpha, radius=6, eps=1e-3):
+    """Edge-aware guided filter (He et al.) of alpha guided by the grey image."""
+    I = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+    p = alpha.astype(np.float32)
+    k = 2 * radius + 1
+    box = lambda x: cv2.boxFilter(x, -1, (k, k))
+    meanI, meanp = box(I), box(p)
+    corrI, corrIp = box(I * I), box(I * p)
+    varI = corrI - meanI * meanI
+    covIp = corrIp - meanI * meanp
+    a = covIp / (varI + eps)
+    b = meanp - a * meanI
+    return np.clip(box(a) * I + box(b), 0.0, 1.0)
+
+
+def grabcut_alpha(img_bgr):
+    """Weightless fallback: central-prior GrabCut at ~480 px, largest component, guided refine."""
+    h, w = img_bgr.shape[:2]
+    scale = min(1.0, 480.0 / w)
+    small = cv2.resize(img_bgr, (max(1, round(w * scale)), max(1, round(h * scale)))) if scale < 1 else img_bgr
+    hh, ww = small.shape[:2]
+    mask = np.full((hh, ww), cv2.GC_BGD, np.uint8)
+    mask[int(hh * .03):int(hh * .97), int(ww * .18):int(ww * .82)] = cv2.GC_PR_FGD
+    cv2.ellipse(mask, (ww // 2, hh // 2), (max(2, int(ww * .16)), max(2, int(hh * .34))), 0, 0, 360, int(cv2.GC_FGD), -1)
+    bgd = np.zeros((1, 65), np.float64); fgd = np.zeros((1, 65), np.float64)
+    try:
+        cv2.grabCut(small, mask, None, bgd, fgd, 4, cv2.GC_INIT_WITH_MASK)
+        fg = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 1, 0).astype(np.uint8)
+    except cv2.error:
+        fg = np.zeros((hh, ww), np.uint8)
+        cv2.ellipse(fg, (ww // 2, hh // 2), (int(ww * .22), int(hh * .42)), 0, 0, 360, 1, -1)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(fg, 8)
+    if n > 1:
+        keep = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA])); fg = (labels == keep).astype(np.uint8)
+    fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    alpha = cv2.resize(fg.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+    return guided_filter_alpha(img_bgr, alpha)
+
+
+def backend(requested):
+    """Return (name, function(img_bgr) -> alpha float[h,w]). Falls back loudly in the reason list."""
+    reasons = []
+    if requested in ('auto', 'birefnet', 'rmbg-2.0'):
+        try:
+            import torch
+            from transformers import AutoModelForImageSegmentation
+            model = AutoModelForImageSegmentation.from_pretrained(os.environ.get('OPENMOTION_BIREFNET_DIR', 'ZhengPeng7/BiRefNet'), trust_remote_code=True)
+            model.eval()
+            def birefnet(img):
+                rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+                h, w = rgb.shape[:2]; s = 1024.0
+                t = torch.from_numpy(cv2.resize(rgb, (int(s), int(s)))).permute(2, 0, 1).unsqueeze(0)
+                with torch.no_grad(): out = model(t)[-1].sigmoid()[0][0].cpu().numpy()
+                return cv2.resize(out, (w, h), interpolation=cv2.INTER_LINEAR)
+            return 'birefnet', birefnet, reasons
+        except Exception as error:
+            reasons.append('birefnet unavailable: ' + str(error).splitlines()[0][:160])
+    if requested in ('auto', 'isnet-anime', 'rembg'):
+        try:
+            from rembg import remove, new_session
+            from PIL import Image
+            session = new_session('isnet-anime')
+            def rembg_alpha(img):
+                out = remove(Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)), session=session, only_mask=True)
+                return np.asarray(out.convert('L'), dtype=np.float32) / 255.0
+            return 'rembg:isnet-anime', rembg_alpha, reasons
+        except Exception as error:
+            reasons.append('rembg isnet-anime unavailable: ' + str(error).splitlines()[0][:160])
+    return 'grabcut', grabcut_alpha, reasons
+
+
+def temporal_smooth(alphas, lumas, weight=0.25):
+    """Alpha(t) = (1-2w) A(t) + w*e^(-|Yt-Yt-1|*8) A(t-1) + w*e^(-|Yt-Yt+1|*8) A(t+1)."""
+    n = len(alphas)
+    if n < 2: return alphas
+    out = []
+    for t in range(n):
+        a = alphas[t].copy()
+        for dt in (-1, 1):
+            j = t + dt
+            if j < 0 or j >= n: continue
+            diff = np.abs(lumas[t] - lumas[j]).astype(np.float32)
+            gate = np.exp(-diff * 8.0).astype(np.float32)
+            a = a * (1 - weight) + (weight * gate * alphas[j] + weight * (1 - gate) * a)
+        out.append(np.clip(a, 0.0, 1.0))
+    return out
+
+
+def clean_plate(img, alpha, dilate_px=10):
+    """Inpaint the dilated foreground area -> a clean background plate (no character ghosting)."""
+    h, w = img.shape[:2]
+    binary = (alpha > 0.5).astype(np.uint8) * 255
+    k = max(1, int(dilate_px))
+    binary = cv2.dilate(binary, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1)))
+    # inpaint at half resolution for speed, then resize back
+    scale = 0.5 if w * h > 300000 else 1.0
+    if scale < 1:
+        small = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+        sm = cv2.resize(binary, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_NEAREST)
+        clean = cv2.inpaint(small, sm, 3, cv2.INPAINT_TELEA)
+        clean = cv2.resize(clean, (w, h), interpolation=cv2.INTER_LINEAR)
+    else:
+        clean = cv2.inpaint(img, binary, 3, cv2.INPAINT_TELEA)
+    return clean, binary
+
+
+def self_test():
+    """Synthetic checks for the CV pipeline (no weights): alpha is non-empty, clean plate has no hole, smoothing reduces jitter."""
+    h, w = 96, 96
+    frames, alphas, lumas = [], [], []
+    for f in range(3):
+        img = np.full((h, w, 3), (40, 180, 40), np.uint8)
+        cx = 48 + (1 if f == 1 else 0)
+        cv2.circle(img, (cx, 48), 22, (30, 30, 230), -1)
+        frames.append(img)
+        alphas.append(grabcut_alpha(img))
+        lumas.append(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0)
+    alpha = alphas[1]
+    nonempty = float(alpha.mean())
+    clean, mask = clean_plate(frames[1], alpha, 10)
+    # a hole means a cleaned pixel still close to the red character colour inside the dilated mask
+    inside = mask > 0
+    red = (clean[:, :, 2].astype(np.int32) - clean[:, :, 1].astype(np.int32)) > 80
+    hole_share = float((red & inside).sum()) / max(1, int(inside.sum()))
+    smoothed = temporal_smooth(alphas, lumas)
+    jitter_raw = float(np.abs(alphas[2] - alphas[0]).mean()); jitter_smooth = float(np.abs(smoothed[2] - smoothed[0]).mean())
+    ok = nonempty > 0.02 and hole_share < 0.2 and jitter_smooth <= jitter_raw + 1e-6
+    return {'ok': bool(ok), 'alphaMean': round(nonempty, 4), 'cleanPlateHoleShare': round(hole_share, 4), 'jitterRaw': round(jitter_raw, 5), 'jitterSmoothed': round(jitter_smooth, 5)}
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--frames'); p.add_argument('--out'); p.add_argument('--model', default='auto')
+    p.add_argument('--dilate', type=int, default=10); p.add_argument('--temporal', type=int, default=1)
+    p.add_argument('--self-test', action='store_true')
+    a = p.parse_args()
+    if a.self_test:
+        print(json.dumps(self_test())); return
+    if not a.frames or not a.out:
+        print(json.dumps({'ok': False, 'error': '--frames and --out required'})); sys.exit(2)
+    out = Path(a.out); (out / 'fg').mkdir(parents=True, exist_ok=True); (out / 'bg').mkdir(parents=True, exist_ok=True)
+    files = sorted(p for p in Path(a.frames).iterdir() if p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp'))
+    name, fn, reasons = backend(a.model)
+    started = time.time(); alphas = []; lumas = []
+    for file in files:
+        img = cv2.imread(str(file), cv2.IMREAD_COLOR)
+        alpha = fn(img); alpha = np.clip(alpha.astype(np.float32), 0.0, 1.0)
+        alphas.append(alpha); lumas.append(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0)
+    if a.temporal and len(alphas) > 1: alphas = temporal_smooth(alphas, lumas)
+    frames = []; hole_scores = []
+    for index, file in enumerate(files):
+        img = cv2.imread(str(file), cv2.IMREAD_COLOR)
+        alpha = guided_filter_alpha(img, alphas[index]) if name == 'grabcut' else alphas[index]
+        rgba = np.dstack([img, (np.clip(alpha, 0, 1) * 255).astype(np.uint8)])
+        stem = 'frame-%04d' % (index + 1)
+        cv2.imwrite(str(out / 'fg' / (stem + '.png')), rgba)
+        clean, mask = clean_plate(img, alpha, a.dilate)
+        cv2.imwrite(str(out / 'bg' / (stem + '.jpg')), clean, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        inside = mask > 0
+        if inside.any():
+            hole_scores.append(float(((np.abs(clean.astype(np.float32) - img.astype(np.float32)).max(axis=2) < 12) & inside).sum()) / int(inside.sum()))
+        frames.append({'index': index + 1, 'source': file.name, 'fg': 'fg/' + stem + '.png', 'bg': 'bg/' + stem + '.jpg'})
+    result = {'ok': True, 'backend': name, 'fallbackReasons': reasons, 'frames': frames, 'alphaMean': round(float(np.mean([a.mean() for a in alphas])), 4),
+              'cleanPlateUnchangedShare': round(float(np.mean(hole_scores)) if hole_scores else 0, 4), 'seconds': round(time.time() - started, 2)}
+    (out / 'worker-result.json').write_text(json.dumps(result, indent=1))
+    print(json.dumps(result))
+
+
+if __name__ == '__main__':
+    main()

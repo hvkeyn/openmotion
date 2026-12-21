@@ -107,9 +107,11 @@ export async function auditFrames(framesDir, presetTimeline = [], options = {}) 
   const frames = [];
   for (const frame of index.frames) {
     const rgba = new Uint8Array(await readFile(path.join(framesDir, frame.file)));
+    // A video's alpha mask moves: index.frames[].mask selects a per-frame mask file when needed.
+    const frameMask = frame.mask ? new Uint8Array(await readFile(path.join(framesDir, frame.mask))) : mask;
     const slot = presetTimeline.find(item => (frame.t ?? 0) >= item.start && (frame.t ?? 0) < item.end);
     const preset = frame.preset ?? slot?.preset ?? null, peak = frame.peak ?? slot?.peak ?? false;
-    frames.push({ file: frame.file, t: frame.t ?? null, ...analyzeFrame(rgba, { width, height, mask, preset, peak, thresholds: options.thresholds }), 
+    frames.push({ file: frame.file, t: frame.t ?? null, ...analyzeFrame(rgba, { width, height, mask: frameMask, preset, peak, thresholds: options.thresholds }), 
       thresholds: options.thresholds ?? {} });
   }
   const byPreset = {};

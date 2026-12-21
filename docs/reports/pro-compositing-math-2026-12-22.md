@@ -1,53 +1,53 @@
-# Professional AMV compositing: math, shaders and integration
+﻿# Professional AMV compositing: math, shaders and integration
 
-Date: 2026-12-22. Goal: studio-grade "juice" for OpenMotion — extreme easing, velocity blur,
+Date: 2026-12-22. Goal: studio-grade "juice" for OpenMotion вЂ” extreme easing, velocity blur,
 2.5D parallax/DOF, layered Perlin shake, light wrap, multi-pass glow, chromatic aberration,
-lens distortion, S-curve grade, vignette and grain — as reusable modules under
+lens distortion, S-curve grade, vignette and grain вЂ” as reusable modules under
 `skills/openmotion-recreate/assets/effects/pro/`.
 
 ## Sources and formulas
 
-- **Cubic-bezier easing** — CSS cubic-bezier(x1,y1,x2,y2) solved for x by Newton–Raphson with
+- **Cubic-bezier easing** вЂ” CSS cubic-bezier(x1,y1,x2,y2) solved for x by NewtonвЂ“Raphson with
   bisection fallback, as in [gre/bezier-easing (MIT)](https://github.com/gre/bezier-easing).
   Presets: snap `cubic-bezier(0.85, 0, 0.15, 1)`, expo-out `(0.16, 1, 0.3, 1)`,
   swift-out `(0.22, 1, 0.36, 1)`, soft in-out `(0.45, 0, 0.55, 1)`.
-- **Velocity motion blur** — shutter fraction `0.5` by default: blur radius
+- **Velocity motion blur** вЂ” shutter fraction `0.5` by default: blur radius
   `|v| * shutter / fps` (px), v from a central finite difference of the transform curve.
   Twixtor-style slow-motion needs [RIFE](https://github.com/hzwer/Practical-RIFE) or
   [FILM](https://github.com/google-research/frame-interpolation) outside the browser; frame
   duplication is not optical flow.
-- **Perlin shake** — improved gradient noise (`fade` quintic, gradient hashing), fBm over 3
+- **Perlin shake** вЂ” improved gradient noise (`fade` quintic, gradient hashing), fBm over 3
   octaves, separate seeds for x/y/rotation; amplitude envelope is a damped harmonic oscillator
-  `A0 · exp(-decay·t) · cos(2π·frequency·t)`.
-- **2.5D** — parallax displacement `-camera × z`, defocus `aperture · |z − focus|`, mirrored UV
-  `1 − |1 − mod(u,2)|` (Motion Tile mirror); the same formula in GLSL and JS.
-- **Glow in linear light** — threshold the bright pass, blur at two radii (8 directions each),
+  `A0 В· exp(-decayВ·t) В· cos(2ПЂВ·frequencyВ·t)`.
+- **2.5D** вЂ” parallax displacement `-camera Г— z`, defocus `aperture В· |z в€’ focus|`, mirrored UV
+  `1 в€’ |1 в€’ mod(u,2)|` (Motion Tile mirror); the same formula in GLSL and JS.
+- **Glow in linear light** вЂ” threshold the bright pass, blur at two radii (8 directions each),
   sum, convert with gamma 2.2 (`linearize`/`encode`); the [dual-Kawase](https://github.com/mrdoob/three.js/pull/33920)
   filter and the [ETASR bloom study](https://mail.etasr.com/index.php/ETASR/article/download/19101/6940/98649)
   describe the multi-level blur alternative. Threshold + linear add avoids clipping highlights to white.
-- **Light wrap** — blur the foreground alpha (or background) and add it over the edge in
+- **Light wrap** вЂ” blur the foreground alpha (or background) and add it over the edge in
   `screen`/`add`: [Artbeats light-wrap tutorial](http://www.artbeats.com/assets/written_tutorials/pdfs/light_wrap.pdf),
   [Digital Anarchy Light Wrap Fantastic manual](https://digitalanarchy.com/manuals/LightWrapFantastic_Manual.pdf).
-- **Chromatic aberration / barrel distortion** — radial channel offset
-  `uv ± (uv−0.5)·k·r` and radial remap `q *= 1 + k·r²`.
-- **Grade** — smoothstep-style S-curve in linear space (`mix(c, c·c·(3−2c), amount)`), saturation
-  around luma (Rec.709 weights), vignette `1 − v·smoothstep(0.35, 0.85, r)`, hash film grain.
+- **Chromatic aberration / barrel distortion** вЂ” radial channel offset
+  `uv В± (uvв€’0.5)В·kВ·r` and radial remap `q *= 1 + kВ·rВІ`.
+- **Grade** вЂ” smoothstep-style S-curve in linear space (`mix(c, cВ·cВ·(3в€’2c), amount)`), saturation
+  around luma (Rec.709 weights), vignette `1 в€’ vВ·smoothstep(0.35, 0.85, r)`, hash film grain.
 
 ## Implemented modules
 
 | File | Contents |
 | --- | --- |
-| `assets/effects/pro/pro-math.mjs` | `bezierEasing`, `EASES`, `perlin2`, `fbm2`, `dampedEnvelope`, `shakeSample`, `velocityOf`, `motionBlurPx`, `parallaxOffset`, `depthOfFieldPx`, `mirrorUV`, `sCurve` — pure functions, no DOM |
-| `assets/effects/pro/pro-effects.mjs` | GSAP-side: `proShake` (per-frame Perlin samples), `velocityBlur` (blur follows velocity), `parallaxLayers` (camera × z), `depthOfField`, `mirrorTile` |
+| `assets/effects/pro/pro-math.mjs` | `bezierEasing`, `EASES`, `perlin2`, `fbm2`, `dampedEnvelope`, `shakeSample`, `velocityOf`, `motionBlurPx`, `parallaxOffset`, `depthOfFieldPx`, `mirrorUV`, `sCurve` вЂ” pure functions, no DOM |
+| `assets/effects/pro/pro-effects.mjs` | GSAP-side: `proShake` (per-frame Perlin samples), `velocityBlur` (blur follows velocity), `parallaxLayers` (camera Г— z), `depthOfField`, `mirrorTile` |
 | `assets/effects/pro/pro-compositor.mjs` | `ProCompositor` WebGL2 single pass: two-texture transition, zoom/rotate/shake, barrel distortion, radial chromatic aberration, two-radius linear glow, S-curve, saturation, vignette, grain; `setTexture(slot, image)`, `render({...uniforms})` |
 | `assets/effects/pro/pro-math.d.mts` | TS declarations |
 
 ## Integration architecture
 
-- DOM/GSAP compositions keep using `amv-effects.js` (flash, punchZoom, …). For heavier looks, a
+- DOM/GSAP compositions keep using `amv-effects.js` (flash, punchZoom, вЂ¦). For heavier looks, a
   composition uses one `<canvas>` and imports `pro-compositor.mjs` from a `<script type="module">`.
   A GSAP timeline drives a single `state = { t }` tween whose `onUpdate` calls
-  `renderAt(t)` → `ProCompositor.render(...)` (deterministic, seekable).
+  `renderAt(t)` в†’ `ProCompositor.render(...)` (deterministic, seekable).
 - Values are computed in JS (`pro-math.mjs`: easing, shake, velocity, parallax) and passed as
   uniforms; the shader does sampling, glow, grade, grain.
 - This is a *final-pass* compositor for image layers or a rendered canvas scene (the demo uses
@@ -56,23 +56,23 @@ lens distortion, S-curve grade, vignette and grain — as reusable modules under
 
 ## Test preset pipeline
 
-`H:\PROJECTS\_research\pro-demo\build.mjs` builds a 1280×720, 30 fps, 4 s HyperFrames project
-(`index.html`) with two source stills, then `hyperframes render` renders it (8–10 s):
+`H:\PROJECTS\_research\pro-demo\build.mjs` builds a 1280Г—720, 30 fps, 4 s HyperFrames project
+(`index.html`) with two source stills, then `hyperframes render` renders it (8вЂ“10 s):
 
-- 0–1.2 s: A, expo-out zoom 1.00→1.05, base grade.
-- 1.2–1.75 s: snapped A→B transition (`EASES.snap`), zoom bulge, chroma 0.008, barrel −0.08,
-  glow up to ~0.85, Perlin shake 22 px / 1.4°.
-- 1.75–4 s: B, expo-out zoom, decaying Perlin shake 12 px / 0.6°, grade.
+- 0вЂ“1.2 s: A, expo-out zoom 1.00в†’1.05, base grade.
+- 1.2вЂ“1.75 s: snapped Aв†’B transition (`EASES.snap`), zoom bulge, chroma 0.008, barrel в€’0.08,
+  glow up to ~0.85, Perlin shake 22 px / 1.4В°.
+- 1.75вЂ“4 s: B, expo-out zoom, decaying Perlin shake 12 px / 0.6В°, grade.
 
-Verified contact sheets: `sheet2.jpg` (A → B stays B after the transition) and `sheet.jpg`
+Verified contact sheets: `sheet2.jpg` (A в†’ B stays B after the transition) and `sheet.jpg`
 (8 fps version). Files: `pro-demo.mp4`, `index.html`, `assets/`.
 
-Tests: `tests/cloud/pro-math.test.ts` — cubic-bezier shape + monotonicity, Perlin/fBm bounds
-and continuity, damped decay, blur/parallax/DOF/mirror/S-curve — 3 pass.
+Tests: `tests/cloud/pro-math.test.ts` вЂ” cubic-bezier shape + monotonicity, Perlin/fBm bounds
+and continuity, damped decay, blur/parallax/DOF/mirror/S-curve вЂ” 3 pass.
 
 ## Not yet implemented (honest boundaries)
 
-- True optical-flow slow motion (RIFE/FILM) and frame interpolation — external tools, not in the shader.
+- True optical-flow slow motion (RIFE/FILM) and frame interpolation вЂ” external tools, not in the shader.
 - Light wrap as an actual shader pass (needs a foreground alpha matte/background texture; the
   module only documents the formula and sources).
 - Depth of field in the WebGL pass (currently a CSS `filter` helper in `pro-effects.mjs`).
@@ -102,9 +102,9 @@ and continuity, damped decay, blur/parallax/DOF/mirror/S-curve — 3 pass.
 Stage-2 demo (`H:\PROJECTS\_research\pro-demo\build.mjs`, `pro-demo2.mp4`, 960x540, 30 fps, 4 s):
 background = 120 real frames extracted from the Tsaritsa reference (`assets/bg/frame-*.jpg`), an
 alpha cutout `assets/character.png` (elliptical feathered mask from shot-11) on top with Light Wrap,
-snap transition 1.2–1.75 s with zoom bulge, chroma, barrel distortion, radial blur from the zoom
-delta and shake delta. Rendered in 7.8 s. Frames inspected: `peak.png` (1.45 s — radial smear, no
-empty frame edges thanks to mirror UV), `settled.png` (2.4 s — soft wrap light around the character
+snap transition 1.2вЂ“1.75 s with zoom bulge, chroma, barrel distortion, radial blur from the zoom
+delta and shake delta. Rendered in 7.8 s. Frames inspected: `peak.png` (1.45 s вЂ” radial smear, no
+empty frame edges thanks to mirror UV), `settled.png` (2.4 s вЂ” soft wrap light around the character
 edge), `sheet3.jpg`. The alpha cutout is synthetic (masked still) and the demo does not quantify
 wrap strength; it shows the passes run and compose.
 
@@ -121,16 +121,16 @@ Still not implemented: optical-flow slow motion (RIFE/FILM external), multi-leve
   applied to the background scene before bloom; radius in px = `min(dofBlurRadius, depthOfFieldPx(dofBgDepth, dofFocusDistance, dofAperture))`
   from `pro-math.mjs`; the foreground character is composited crisp. Parameters: `dofFocusDistance`,
   `dofBlurRadius`, `dofAperture`, `dofBgDepth`.
-- **`pro-presets.mjs`**: four tuned presets — `hardImpact` (snap zoom, Perlin shake, bloom spike,
+- **`pro-presets.mjs`**: four tuned presets вЂ” `hardImpact` (snap zoom, Perlin shake, bloom spike,
   chroma/barrel at the impact), `smoothFlow` (expoOut glide, camera-delta radial blur, soft grade),
   `neonAnime` (S-curve contrast, low bloom threshold + soft knee, saturated Light Wrap),
-  `parallax25D` (camera push, DOF focus pull by depth, film grain). Each: `evaluate(progress,{width,height}) → render options`.
-- **`rife-velocity.mjs`**: Speed Ramp keypoints `[{t,speed}]` → `plan.json`
+  `parallax25D` (camera push, DOF focus pull by depth, film grain). Each: `evaluate(progress,{width,height}) в†’ render options`.
+- **`rife-velocity.mjs`**: Speed Ramp keypoints `[{t,speed}]` в†’ `plan.json`
   (`openmotion.rife-plan.v1`: output frames, sourceFrame fractions, which frames need interpolation)
   and a guarded `--engine <rife-ncnn-vulkan>` hook; `--plan-only` writes the plan without running.
   RIFE itself is not installed here; optical-flow slow motion remains an external step.
-- **Stage-3 demo**: `pro-demo3.mp4` — 960x540, 30 fps, 8 s, 14.3 s render: 2 s each of
-  hardImpact → smoothFlow → neonAnime → parallax25D over the 120 real frames + alpha character with
+- **Stage-3 demo**: `pro-demo3.mp4` вЂ” 960x540, 30 fps, 8 s, 14.3 s render: 2 s each of
+  hardImpact в†’ smoothFlow в†’ neonAnime в†’ parallax25D over the 120 real frames + alpha character with
   wrap pyramid and DOF in parallax25D; contact sheet `sheet4.jpg`. Builder: `pro-demo/build3.mjs`.
 
 ## Stage 4: automatic visual QA (`pro-qa.mjs`)
@@ -138,14 +138,14 @@ Still not implemented: optical-flow slow motion (RIFE/FILM external), multi-leve
 `analyzeFrame(rgba, { width, height, mask, preset, peak, thresholds })` runs four checks on one RGBA
 buffer (mask = foreground alpha, w*h bytes; pass `peak:true` for impact frames to allow more clipping):
 
-- **Highlight Clipping** — share of pixels with luma > 0.98 vs `clipShare` (5%) / `impactClipShare` (25%)
+- **Highlight Clipping** вЂ” share of pixels with luma > 0.98 vs `clipShare` (5%) / `impactClipShare` (25%)
   -> `BLOOM_OVEREXPOSURE` ("lower bloomIntensity or raise bloomThreshold").
-- **Edge Integration / Wrap Contrast** — along alpha `0.05 < a < 0.95`, sample ±4 px along the mask
+- **Edge Integration / Wrap Contrast** вЂ” along alpha `0.05 < a < 0.95`, sample В±4 px along the mask
   gradient, mean/p90 luma jump and colour distance -> `HARSH_CUTOUT` (>0.32 luma or >0.45 colour;
   recommendation: increase wrapIntensity/wrapSize).
-- **Border Integrity** — outer 2 px ring: dark/transparent share >2% or border/interior brightness
+- **Border Integrity** вЂ” outer 2 px ring: dark/transparent share >2% or border/interior brightness
   <0.45 -> `BORDER_ARTIFACT` (check mirrorUV at extreme zoom/shake).
-- **Dynamic Range** — luma p10/p90: range <0.25 -> `FLAT_CONTRAST`, p90 <0.22 -> `DARK_FRAME`,
+- **Dynamic Range** вЂ” luma p10/p90: range <0.25 -> `FLAT_CONTRAST`, p90 <0.22 -> `DARK_FRAME`,
   p10 >0.86 -> `WASHED_OUT`. Report also carries clipShare, border/inner means, p10/p50/p90 and edge stats.
 
 `auditFrames(framesDir, presetTimeline)` reads `index.json` (`{width,height,mask?,frames:[{file,t}]}` with
@@ -167,21 +167,21 @@ codes, clipShareMax, edgeContrastMax, dynamicRangeMin}}, summary}`. CLI: `node p
 ### Stage-4 audit on pro-demo3.mp4 (14 key frames, 960x540)
 
 `H:\PROJECTS\_research\pro-demo\qa-report.json`: 8 PASS, 6 WARN.
-- `hardImpact` WARN — BORDER_ARTIFACT at 0.4 s (border dark share 6.0%) and 0.6 s (3.4%), border/interior 0.97.
-- `smoothFlow` WARN — BLOOM_OVEREXPOSURE at 2.3 s: 18.9% pixels luma > 0.98 (limit 5%).
-- `neonAnime` WARN — BLOOM_OVEREXPOSURE at 4.3/4.8/5.4 s (~6% clipped).
+- `hardImpact` WARN вЂ” BORDER_ARTIFACT at 0.4 s (border dark share 6.0%) and 0.6 s (3.4%), border/interior 0.97.
+- `smoothFlow` WARN вЂ” BLOOM_OVEREXPOSURE at 2.3 s: 18.9% pixels luma > 0.98 (limit 5%).
+- `neonAnime` WARN вЂ” BLOOM_OVEREXPOSURE at 4.3/4.8/5.4 s (~6% clipped).
 - `parallax25D` PASS.
 The checks found real tuning targets: reduce shake exposure at the frame border in hardImpact, lower
 bloomIntensity / raise bloomThreshold in smoothFlow and neonAnime. Edge contrast was low everywhere
-(0.04–0.08): Light Wrap integration looks smooth on these frames.
+(0.04вЂ“0.08): Light Wrap integration looks smooth on these frames.
 
 ## Stage 5: automatic audio sync (`pro-audio.mjs`)
 
 - **Decode**: `ffmpeg -vn -ac 1 -ar 44100 -f f32le -` -> Float32Array; no JS dependencies.
 - **DSP**: pure-JS radix-2 FFT (2048, hop 512, Hann) -> magnitude -> half-wave rectified spectral flux per band
-  (`low 20–150`, `mid 150–2500`, `high 2500–16000`); `pickPeaks`: local mean (0.4 s) * 1.5, min gap 0.25 s,
+  (`low 20вЂ“150`, `mid 150вЂ“2500`, `high 2500вЂ“16000`); `pickPeaks`: local mean (0.4 s) * 1.5, min gap 0.25 s,
   normalised strength; frame time = FFT window centre.
-- **BPM**: autocorrelation of the combined flux envelope clamped to 70–180; `beats[]` = grid of 60/bpm
+- **BPM**: autocorrelation of the combined flux envelope clamped to 70вЂ“180; `beats[]` = grid of 60/bpm
   anchored on the strongest low onset modulo the period, snapped to the nearest onset within 0.08 s.
 - **Sections**: RMS sliding window 1.5 s / hop 0.25 s, normalised: <0.35 breakdown, >=0.75 drop,
   positive slope buildup, else steady; boundaries at envelope midpoints.
@@ -190,7 +190,7 @@ bloomIntensity / raise bloomThreshold in smoothFlow and neonAnime. Edge contrast
   with strength >=0.35 -> `hardImpact` (`start = t-0.05`, `end = clamp(t+0.4..t+0.55, section/duration)`,
   `peak = t`, `intensity = strength / maxLow`); steady and gaps -> `parallax25D`.
 - **Real run** on the synthesized 8 s / 120 BPM track (`assets/sync-track.wav`; the Tsaritsa Coub has no audio):
-  bpm 120.19; sections breakdown 0–2.375, buildup 2.375–3.125, drop 3.125–7.813, steady 7.813–8;
+  bpm 120.19; sections breakdown 0вЂ“2.375, buildup 2.375вЂ“3.125, drop 3.125вЂ“7.813, steady 7.813вЂ“8;
   9 low kicks at 3.495..7.5 (intensity 0.82..1.0), mean kick-to-beat offset **1.3 ms**, max 11 ms;
   timeline: 9 hardImpact, 1 neonAnime (pulses), 1 smoothFlow, 2 parallax25D.
 - **Sync render**: `build4.mjs` reads only `audio-timeline.json`; the runner resolves the active preset by
@@ -202,3 +202,34 @@ bloomIntensity / raise bloomThreshold in smoothFlow and neonAnime. Edge contrast
 - **Tests**: `tests/cloud/pro-audio.test.ts` (4 pass): FFT peak bin, peak-picker cooldown/adaptive threshold,
   analyzeAudio finds 120 BPM + low kicks at 1/1.5/2/2.5/3/3.5 s, buildAudioTimeline produces hardImpact
   entries with peaks/durations/intensity and covers the track.
+
+## Stage 6: AI matting and layer separation (`pro-matting.mjs` + `matting_worker.py`)
+
+- **Node bridge** `pro-matting.mjs <videoOrImage> --out <layersDir> [--model isnet-anime] [--fps 15]
+  [--start s] [--duration s] [--width 960] [--py python]`: extracts frames with FFmpeg (fps + scale),
+  calls `matting_worker.py`, validates the manifest, writes `layers-manifest.json` (`openmotion.layers.v1`):
+  `input{path,kind,width,height,fps,frames,start,duration}`, `settings{model,dilatePx,temporal}`,
+  `backend`, `fallbackReasons[]`, `alphaMean`, `cleanPlateUnchangedShare`,
+  `frames[{index,t,source,fg,bg}]` where `fg/*.png` is RGBA and `bg/*.jpg` is the clean plate.
+- **Worker cascade** (`matting_worker.py`, auto): `birefnet` (RMBG-2.0/BiRefNet via transformers + torch,
+  `OPENMOTION_BIREFNET_DIR` overrides weights) -> `rembg:isnet-anime` -> `grabcut` (OpenCV, no weights:
+  central-prior GrabCut at <=480 px, largest component, guided-filter alpha refinement). Missing backends
+  are listed in `fallbackReasons`; the pipeline always works without weights when numpy+OpenCV exist.
+- **Temporal alpha smoothing** (video): `A(t) = (1-w)A(t) + w*e^(-|Yt-Yt-1|*8)*A(t-1) + w*e^(-|Yt-Yt+1|*8)*A(t+1)` (w=0.25),
+  luma-gated to avoid ghosting. **Alpha refinement**: He et al. guided filter of alpha guided by the grey image.
+  **Clean plate**: dilate alpha >0.5 by 10 px -> `cv2.inpaint(INPAINT_TELEA)` (half-res for speed) -> bg jpg.
+- **Demo on real Tsaritsa frames** (5.0вЂ“9.0 s, 15 fps, 60 frames, 960x540): backend=grabcut
+  (birefnet: no torch; rembg: no module), alphaMean 0.3815. `pro-demo-matting.mp4` (4.0 s, 30 fps,
+  render 10.4 s) uses fg/bg frames with cyan/warm wrap (`wrapTint` cyan for hardImpact, warm for
+  neonAnime), shader DOF (focus 0.25, blur 12) and hardImpact beats from `audio-timeline.json`
+  offset 3.5 s. QA with per-frame real masks: 12 frames -> 2 PASS, 10 WARN: BLOOM_OVEREXPOSURE and
+  BORDER_ARTIFACT on hardImpact; **HARSH_CUTOUT not raised (edge contrast max 0.048)** вЂ” Light Wrap
+  integrates the auto-cut silhouette smoothly. `qa-report-matting.json`.
+- **Tests**: `tests/cloud/pro-matting.test.ts` вЂ” manifest contract (fg png / bg jpg required, schema,
+  backend), plus worker self-test (skipped when no python+cv2): alpha non-empty, clean plate hole
+  share <0.2, temporal jitter not increased.
+
+Still open: quality of the weightless GrabCut fallback is coarse (edge artifacts), the neural backends
+(BiRefNet / isnet-anime) are wired but not installed here; no alpha-matting research model (video
+matting) used; per-frame mask files were added to `auditFrames` (`index.frames[].mask`).
+
