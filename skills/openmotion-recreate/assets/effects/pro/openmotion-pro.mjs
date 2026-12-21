@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { decodeAudio, analyzeAudio, buildAudioTimeline } from './pro-audio.mjs';
 import { auditFrames } from './pro-qa.mjs';
 import { renderWithSelfHealing } from './pro-healer.mjs';
-import { resolveTimelineAt } from './pro-presets.mjs';
+import { resolveTimelineAt, applyStyleToTimeline, PRO_STYLES } from './pro-presets.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../../../../..');
@@ -21,7 +21,7 @@ const fileSig = file => (file && existsSync(file) ? `${path.resolve(file)}:${sta
 
 export function parseProArgs(argv) {
   const out = { video: null, audio: null, out: null, fps: 30, width: 1280, matting: 'auto', maxHeal: 3, workDir: null,
-    model: null, python: null, rife: null, checkDeps: false, dryRun: false, json: false, noCache: false };
+    model: null, python: null, rife: null, style: 'default', checkDeps: false, dryRun: false, json: false, noCache: false };
   const map = { '--video': 'video', '--audio': 'audio', '--out': 'out', '--work-dir': 'workDir', '--model': 'model', '--python': 'python', '--rife': 'rife' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -33,10 +33,12 @@ export function parseProArgs(argv) {
     else if (a === '--width') out.width = Number(argv[++i]);
     else if (a === '--max-heal') out.maxHeal = Number(argv[++i]);
     else if (a === '--matting') out.matting = argv[++i];
+    else if (a === '--style') out.style = argv[++i];
     else if (map[a]) out[map[a]] = argv[++i];
     else if (a.startsWith('--')) throw new Error('Unknown flag: ' + a);
   }
   if (!['auto', 'none'].includes(out.matting)) throw new Error('--matting must be auto or none');
+  if (!PRO_STYLES.includes(out.style)) throw new Error('--style must be one of ' + PRO_STYLES.join('|'));
   if (!Number.isFinite(out.fps) || out.fps <= 0) throw new Error('--fps must be a positive number');
   if (!Number.isFinite(out.width) || out.width < 64) throw new Error('--width must be >= 64');
   if (!Number.isInteger(out.maxHeal) || out.maxHeal < 1 || out.maxHeal > 10) throw new Error('--max-heal must be an integer 1..10');
@@ -48,12 +50,13 @@ export function buildRunConfig(args) {
   const out = path.resolve(args.out), video = path.resolve(args.video), audio = args.audio ? path.resolve(args.audio) : null;
   const workDir = args.workDir ? path.resolve(args.workDir) : path.join(path.dirname(out), path.basename(out).replace(/\.mp4$/i, '') + '.work');
   return { schema: PRO_RUN_SCHEMA, video, audio, out, workDir, fps: args.fps ?? 30, width: args.width ?? 1280,
-    matting: args.matting ?? 'auto', maxHeal: args.maxHeal ?? 3, model: args.model || 'auto', dryRun: Boolean(args.dryRun), noCache: Boolean(args.noCache) };
+    matting: args.matting ?? 'auto', maxHeal: args.maxHeal ?? 3, model: args.model || 'auto', style: args.style || 'default',
+    dryRun: Boolean(args.dryRun), noCache: Boolean(args.noCache) };
 }
 
 /** Deterministic fallback timeline when the clip has no audio: 1.5 s slots cycling the four presets. */
 export function buildDefaultTimeline(duration, { step = 1.5 } = {}) {
-  const cycle = ['smoothFlow', 'hardImpact', 'neonAnime', 'parallax25D'];
+  const cycle = ['smoothFlow', 'hardImpact', 'neonAnime', 'parallax25D', 'vhsRetro', 'cyberpunkChromatic', 'softRomantic'];
   const timeline = []; let i = 0;
   for (let t = 0; t < duration - 0.01; t += step, i++) {
     const end = Math.min(duration, t + step), preset = cycle[i % cycle.length];
@@ -240,7 +243,8 @@ export async function runPipeline(config) {
   }
   writeFileSync(cacheFile, JSON.stringify(cache, null, 1));
   const trimmed = (timelineData.timeline ?? []).filter(e => e.start < duration - 0.01).map(e => ({ ...e, end: Math.min(e.end, duration) })).filter(e => e.end - e.start > 0.02);
-  const timeline = fillTimelineGaps(trimmed, duration);
+  let timeline = fillTimelineGaps(trimmed, duration);
+  if ((config.style || 'default') !== 'default') timeline = applyStyleToTimeline(timeline, config.style);
   writeFileSync(path.join(workDir, 'audio-timeline-trimmed.json'), JSON.stringify(timeline, null, 1));
 
   const history = [];
@@ -269,7 +273,7 @@ export async function runPipeline(config) {
   const presetCounts = timeline.reduce((m, e) => ((m[e.preset] = (m[e.preset] ?? 0) + 1), m), {});
   const manifest = { schema: PRO_RUN_SCHEMA, createdAt: new Date().toISOString(),
     input: { video, audio: audioSource, audioSource: audioSource ? (config.audio ? 'file' : 'video-track') : 'none' },
-    config: { fps, width: W, height: H, matting, maxHeal, frames, duration },
+    config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto' },
     timeline: { path: 'audio-timeline.json', trimmedPath: 'audio-timeline-trimmed.json', default: Boolean(timelineData.default), entries: timeline.length, presetCounts },
     matting: layers ? { manifest: 'matting/layers-manifest.json', backend: layers.backend, alphaMean: layers.alphaMean } : null,
     qa: { reportPath: 'qa/qa-report.json', finalReportPath: 'qa-report-final.json', summary: result.report?.summary ?? null,

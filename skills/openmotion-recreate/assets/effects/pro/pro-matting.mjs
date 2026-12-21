@@ -83,6 +83,7 @@ function main() {
   const manifest = {
     schema: LAYERS_SCHEMA, input: { path: path.resolve(input), kind: sourceKind, width: w, height: h, fps: isImage ? 0 : fps, frames: files.length, start, duration },
     settings: { model, dilatePx: Number(value('--dilate') || 10), temporal: true }, backend: result.backend,
+    provider: result.provider ?? null, msPerFrame: result.msPerFrame ?? null,
     fallbackReasons: result.fallbackReasons ?? [], alphaMean: result.alphaMean, cleanPlateUnchangedShare: result.cleanPlateUnchangedShare,
     layers: { source: 'frames', foreground: 'fg', background: 'bg' },
     frames: result.frames.map((frame, i) => ({ index: i + 1, t: isImage ? 0 : Number((start + i / fps).toFixed(3)), source: 'frames/' + frame.source, fg: frame.fg, bg: frame.bg })),

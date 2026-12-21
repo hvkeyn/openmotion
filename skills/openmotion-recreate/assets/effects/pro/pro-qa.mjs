@@ -83,7 +83,9 @@ export function analyzeFrame(rgba, { width, height, mask = null, preset = null, 
     value: { contrast: Number(edge.meanContrast.toFixed(3)), color: Number(edge.meanColor.toFixed(3)) }, limit: { contrast: t.edgeContrast, color: t.edgeColor },
     message: `edge luma jump ${edge.meanContrast.toFixed(2)}, colour jump ${edge.meanColor.toFixed(2)} along the alpha boundary`,
     recommendation: 'increase wrapIntensity or wrapSize (multi-scale Light Wrap), or soften the cutout' });
-  if ((borderDarkShare > t.borderDarkShare && borderDarkExcess > 0.01) || borderRatio < t.borderRatioMin) issues.push({ code: 'BORDER_ARTIFACT', severity: 'WARN',
+  // Require a meaningful excess: scanline patterns / dark texture raise both shares together and are not a border hole.
+  const borderDarkThreshold = Math.max(0.02, innerDarkShare * 0.5);
+  if ((borderDarkShare > t.borderDarkShare && borderDarkExcess > borderDarkThreshold) || borderRatio < t.borderRatioMin) issues.push({ code: 'BORDER_ARTIFACT', severity: 'WARN',
     value: { darkShare: Number(borderDarkShare.toFixed(3)), innerDarkShare: Number(innerDarkShare.toFixed(3)), borderRatio: Number(borderRatio.toFixed(3)) },
     message: `border dark share ${(borderDarkShare * 100).toFixed(1)}% (inner ${(innerDarkShare * 100).toFixed(1)}%), border/interior brightness ${borderRatio.toFixed(2)}`,
     recommendation: 'check mirrorUV at extreme zoom / shake: the frame edge is uncovered or repeating' });

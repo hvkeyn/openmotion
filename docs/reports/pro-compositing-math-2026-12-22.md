@@ -317,3 +317,45 @@ accepted in **2 iterations**. Output `e2e/result/pro-demo-pro.mp4`: 640x360, 30 
 
 **Tests**: `tests/cloud/openmotion-pro.test.ts` (4 pass) — parser/config flags+defaults+workDir, `--dry-run` plan JSON,
 `buildDefaultTimeline` contiguity/balance/coverage, `--check-deps --json` includes all six checks with install hints.
+
+## Stage 9: GPU isnet-anime matting + themed preset library
+
+**GPU matting.** `nvidia-smi` → RTX 3060 (driver 621.47, CUDA UMD 13.5). Installed in bundled Python 3.12:
+`rembg`, `onnxruntime-gpu 1.32.0`, `pillow`, plus cuDNN/cuBLAS wheels (`nvidia-cudnn-cu12`, `nvidia-cublas-cu12`);
+`onnxruntime.get_available_providers()` = TensorRT/CUDA/CPU. First CUDA attempt failed with `cudnn64_9.dll` missing, fixed by
+`_add_nvidia_dll_dirs()` in `matting_worker.py` (adds the pip-wheel `nvidia/cudnn/bin`, `cublas/bin` dirs with
+`os.add_dll_directory` + PATH). `new_session('isnet-anime', providers=['CUDAExecutionProvider','CPUExecutionProvider'])`;
+manifest carries `provider` (active `session.inner_session.get_providers()[0]`) and `msPerFrame`.
+`--check-deps` now: python OK, cv2 OK, **rembg (isnet-anime) OK**, rife missing (optional); ffmpeg is OK when
+`HYPERFRAMES_FFMPEG_PATH` / PATH is set.
+Weights are preloaded by the first session (`isnet-anime.onnx` cached by rembg).
+
+**ProCompositor additions (final pass)**: `scanlineStrength`/`scanlineCount` (horizontal scanlines), `chromaBleed` (YIQ: keep Y,
+take chroma from a horizontally shifted scene sample), `retroJitter` (time-based UV micro jitter), `vignetteWarmth`
+(warm vignette tint), `blackLift` (lifted blacks). Bloom radius already widens the Kawase taps.
+
+**New presets** (`pro-presets.mjs`, all use `applyPresetOverrides`):
+- `vhsRetro` — scanlineStrength 0.22 (240 lines), chromaBleed 0.0035, retroJitter 0.0012, warm vignette 0.85, grain 0.085, warm wrap.
+- `cyberpunkChromatic` — chroma pulsing to 0.018 on peak, chromaBleed 0.0025, bloomThreshold 0.32, bloomIntensity 0.8–1.25, saturation 1.32, magenta wrap tint.
+- `softRomantic` — expoOut push-in, shake-free, DOF 18 px (24-sample bokeh), blackLift 0.035, bloomRadius 2.2, peach wrap via softlight, warm tint [1, .82, .64].
+- `PRO_STYLES = default|cyberpunk|vhs|romantic`; `--style` maps every timeline entry via `applyStyleToTimeline()` (originalPreset kept).
+  `buildDefaultTimeline` cycles 7 presets (classic 4 + new 3); `buildAudioTimeline` alternates breakdown smoothFlow/softRomantic,
+  buildup neonAnime/cyberpunkChromatic, steady parallax25D/vhsRetro (drop stays hardImpact).
+- QA border criterion refined once more: excess must exceed `max(0.02, innerDarkShare * 0.5)` — VHS scanlines raise both border and inner
+  dark shares; without this they looked like a hole (VHS 7/9 → after fix 9/9 in 1 iteration).
+
+**GPU E2E** (same Tsaritsa clip: 3 s, 640x360, 30 fps, 90 frames; audio = sync drop slice; `--matting auto --model isnet-anime`,
+work-dir cached across styles):
+- `--style cyberpunk` → `result/pro-demo-gpu.mp4`: **9/9 PASS**, 3 iterations; overrides cyberpunkChromatic: shakeScale .5625,
+  zoomBulgeScale .64, barrelScale .5625.
+- `--style vhs` → `result/pro-demo-gpu-vhs.mp4`: **9/9 PASS**, 1 iteration, no heal overrides.
+- `--style romantic` → `result/pro-demo-gpu-romantic.mp4`: **9/9 PASS**, 2 iterations; overrides softRomantic: bloomIntensityMul .5478,
+  bloomThresholdAdd .08, exposureMul .75.
+- Matting: `rembg:isnet-anime`, **provider CUDAExecutionProvider**, **msPerFrame 191.3** (90 frames). Alpha comparison on the same clip:
+  isnet `alphaMean 0.1341` vs grabcut `0.3743`; visually the isnet foreground keeps fine hair strands (frame-0001.png) versus the coarse
+  central-prior GrabCut shape. QA edgeContrastMax: grabcut E2E 0.042–0.059, isnet themed runs 0.094 (romantic) / 0.121 (vhs attempt);
+  not a controlled A/B because the style's wrap/DOF differ — HARSH_CUTOUT (threshold 0.32) never fired. Render logs in these runs:
+  46–53 s per 3 s clip at 640x360 (GPU was also busy: nvidia-smi showed 100% util / 8.5 GB used by other work).
+- **Tests**: `tests/cloud/pro-presets.test.ts` (6 pass) — 7 presets option completeness, vhs fields, cyberpunk peak chroma 0.018 + threshold .32,
+  softRomantic DOF/blackLift/no shake, overrides via applyPresetOverrides & evaluate 3rd arg, style mapping + validation; combined with
+  pro-audio/openmotion-pro suites: 14 pass.

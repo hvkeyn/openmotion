@@ -91,9 +91,65 @@ export const PRO_PRESETS = {
       }, overrides);
     },
   },
+  vhsRetro: {
+    id: 'vhsRetro', title: 'VHS Retro Glitch',
+    description: 'Procedural scanlines, YIQ chroma bleed, micro jitter, warm vignette and heavy grain.',
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      const wobble = Math.sin(p * Math.PI * 2);
+      return applyPresetOverrides({
+        zoom: 1.015 + 0.006 * wobble, rotate: 0.2 * wobble, shakeX: 0.0015 * Math.sin(p * 31), shakeY: 0.0009 * Math.sin(p * 17),
+        chroma: 0.004, distort: 0,
+        bloomThreshold: 0.62, bloomKnee: 0.22, bloomRadius: 1, bloomIntensity: 0.35,
+        contrast: 0.26, saturation: 0.95, vignette: 0.38, grain: 0.085,
+        wrapSize: 0.022, wrapIntensity: 0.45, wrapTint: [1.0, 0.86, 0.68], wrapMode: 'screen',
+        scanlineStrength: 0.22, scanlineCount: 240, chromaBleed: 0.0035, retroJitter: 0.0012, vignetteWarmth: 0.85,
+      }, overrides);
+    },
+  },
+  cyberpunkChromatic: {
+    id: 'cyberpunkChromatic', title: 'Cyberpunk Chromatic',
+    description: 'Aggressive radial + directional RGB split, neon magenta/cyan grade and bright dual-Kawase glow.',
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      const pulse = Math.sin(Math.PI * clamp01(p / 0.8));
+      return applyPresetOverrides({
+        zoom: 1.02 + 0.05 * pulse, rotate: -0.8 * pulse, shakeX: 0.002 * pulse, shakeY: 0.001 * pulse,
+        chroma: 0.018 * pulse, distort: -0.05 * pulse, chromaBleed: 0.0025,
+        bloomThreshold: 0.32, bloomKnee: 0.16, bloomRadius: 1.25, bloomIntensity: 0.8 + 0.45 * pulse,
+        contrast: 0.5, saturation: 1.32, vignette: 0.3, grain: 0.025,
+        wrapSize: 0.03, wrapIntensity: 0.85, wrapTint: [1.0, 0.28, 0.86], wrapMode: 'screen',
+      }, overrides);
+    },
+  },
+  softRomantic: {
+    id: 'softRomantic', title: 'Soft Romantic Bokeh',
+    description: 'Expo-out glide, wide 24-sample bokeh DOF, lifted blacks, golden-peach wrap and wide delicate bloom.',
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      const glide = EASES.expoOut(clamp01(p / 0.85));
+      return applyPresetOverrides({
+        zoom: 1 + 0.06 * glide, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0,
+        bloomThreshold: 0.6, bloomKnee: 0.3, bloomRadius: 2.2, bloomIntensity: 0.38 + 0.12 * glide,
+        contrast: 0.18, saturation: 1.03, vignette: 0.22, grain: 0.015,
+        wrapSize: 0.032, wrapIntensity: 0.7, wrapTint: [1.0, 0.82, 0.64], wrapMode: 'softlight',
+        dofFocusDistance: 0.25, dofBlurRadius: 18, dofAperture: 14, dofBgDepth: 1, blackLift: 0.035,
+      }, overrides);
+    },
+  },
 };
 
-export const PRESET_PRIORITY = { hardImpact: 4, neonAnime: 3, parallax25D: 2, smoothFlow: 1 };
+export const PRO_STYLES = ['default', 'cyberpunk', 'vhs', 'romantic'];
+const STYLE_PRESET = { cyberpunk: 'cyberpunkChromatic', vhs: 'vhsRetro', romantic: 'softRomantic' };
+
+/** Apply a style flag: maps every timeline entry to that theme preset (default = unchanged). */
+export function applyStyleToTimeline(timeline, style = 'default') {
+  const preset = STYLE_PRESET[style];
+  if (!preset) return timeline.map(entry => ({ ...entry }));
+  return timeline.map(entry => ({ ...entry, originalPreset: entry.preset, preset }));
+}
+
+export const PRESET_PRIORITY = { hardImpact: 4, neonAnime: 3, parallax25D: 2, smoothFlow: 1, cyberpunkChromatic: 2, vhsRetro: 1.5, softRomantic: 1.5 };
 
 /** Resolve the active timeline entry at time t (overlapping entries: highest priority wins). */
 export function resolveTimelineAt(timeline, t, fallback = { preset: 'parallax25D', start: 0, end: 1e9, peak: 0, intensity: 0.5, triggerBand: 'none' }) {

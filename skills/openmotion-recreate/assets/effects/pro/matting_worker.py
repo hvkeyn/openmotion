@@ -16,6 +16,24 @@ try:
 except Exception as error:  # pragma: no cover
     print(json.dumps({"ok": False, "error": "numpy + OpenCV required: " + str(error)})); sys.exit(2)
 
+STATE = {}
+
+
+def _add_nvidia_dll_dirs():
+    """Make cuDNN/cuBLAS DLLs from pip wheels (nvidia-cudnn-cu12, nvidia-cublas-cu12) discoverable on Windows."""
+    import importlib.util
+    for module in ('nvidia.cudnn', 'nvidia.cublas', 'nvidia.cuda_nvrtc'):
+        try:
+            spec = importlib.util.find_spec(module)
+            if not spec or not spec.submodule_search_locations: continue
+            bin_dir = os.path.join(list(spec.submodule_search_locations)[0], 'bin')
+            if os.path.isdir(bin_dir):
+                try: os.add_dll_directory(bin_dir)
+                except Exception: pass
+                os.environ['PATH'] = bin_dir + os.pathsep + os.environ.get('PATH', '')
+        except Exception:
+            pass
+
 
 def guided_filter_alpha(img_bgr, alpha, radius=6, eps=1e-3):
     """Edge-aware guided filter (He et al.) of alpha guided by the grey image."""
@@ -76,9 +94,15 @@ def backend(requested):
             reasons.append('birefnet unavailable: ' + str(error).splitlines()[0][:160])
     if requested in ('auto', 'isnet-anime', 'rembg'):
         try:
+            _add_nvidia_dll_dirs()
             from rembg import remove, new_session
             from PIL import Image
-            session = new_session('isnet-anime')
+            # Explicit provider order: CUDA first, CPU fallback (rembg passes this into its ORT session).
+            session = new_session('isnet-anime', providers=['CUDAExecutionProvider', 'CPUExecutionProvider'])
+            active = list(session.inner_session.get_providers())
+            STATE['provider'] = active[0] if active else 'unknown'
+            STATE['providers'] = active
+
             def rembg_alpha(img):
                 out = remove(Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)), session=session, only_mask=True)
                 return np.asarray(out.convert('L'), dtype=np.float32) / 255.0
@@ -160,10 +184,12 @@ def main():
     out = Path(a.out); (out / 'fg').mkdir(parents=True, exist_ok=True); (out / 'bg').mkdir(parents=True, exist_ok=True)
     files = sorted(p for p in Path(a.frames).iterdir() if p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp'))
     name, fn, reasons = backend(a.model)
-    started = time.time(); alphas = []; lumas = []
+    started = time.time(); alphas = []; lumas = []; infer_ms = []
     for file in files:
         img = cv2.imread(str(file), cv2.IMREAD_COLOR)
+        t_infer = time.perf_counter()
         alpha = fn(img); alpha = np.clip(alpha.astype(np.float32), 0.0, 1.0)
+        infer_ms.append((time.perf_counter() - t_infer) * 1000.0)
         alphas.append(alpha); lumas.append(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0)
     if a.temporal and len(alphas) > 1: alphas = temporal_smooth(alphas, lumas)
     frames = []; hole_scores = []
@@ -179,7 +205,9 @@ def main():
         if inside.any():
             hole_scores.append(float(((np.abs(clean.astype(np.float32) - img.astype(np.float32)).max(axis=2) < 12) & inside).sum()) / int(inside.sum()))
         frames.append({'index': index + 1, 'source': file.name, 'fg': 'fg/' + stem + '.png', 'bg': 'bg/' + stem + '.jpg'})
-    result = {'ok': True, 'backend': name, 'fallbackReasons': reasons, 'frames': frames, 'alphaMean': round(float(np.mean([a.mean() for a in alphas])), 4),
+    result = {'ok': True, 'backend': name, 'provider': STATE.get('provider') or ('opencv' if name == 'grabcut' else None),
+              'msPerFrame': round(float(np.mean(infer_ms)) if infer_ms else 0.0, 1), 'fallbackReasons': reasons, 'frames': frames,
+              'alphaMean': round(float(np.mean([a.mean() for a in alphas])), 4),
               'cleanPlateUnchangedShare': round(float(np.mean(hole_scores)) if hole_scores else 0, 4), 'seconds': round(time.time() - started, 2)}
     (out / 'worker-result.json').write_text(json.dumps(result, indent=1))
     print(json.dumps(result))
