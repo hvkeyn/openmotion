@@ -9,13 +9,16 @@
  * Motion blur is derived from the delta of zoom/rotate/shake between consecutive render() calls;
  * pass `motionBlur:false` to disable, or `cameraDelta:{zoom,rotate,shakeX,shakeY,samples}` to override. */
 
+import { depthOfFieldPx } from './pro-math.mjs';
+
 const VERT = `#version 300 es
 in vec2 aPos; out vec2 vUv;
 void main() { vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }`;
 
 const SCENE_FRAG = `#version 300 es
 precision highp float;
-uniform sampler2D uA, uB;
+uniform sampler2D uA, uB, uFg;
+uniform float uHasFg;
 uniform vec2 uResolution, uShake, uMbShake;
 uniform float uMix, uZoom, uRotate, uChroma, uDistort, uMbZoom, uMbRotate, uMbSamples;
 out vec4 outColor;
@@ -46,7 +49,7 @@ void main() {
     col += sceneAt(uv, uZoom - uMbZoom * (1.0 - f), uRotate - uMbRotate * (1.0 - f), uShake - uMbShake * (1.0 - f));
   }
   col /= float(count);
-  outColor = vec4(pow(max(col, 0.0), vec3(2.2)), 1.0);
+  outColor = vec4(pow(max(col, 0.0), vec3(2.2)), uHasFg > 0.5 ? texture(uFg, uv).a : 0.0);
 }`;
 
 const DOWN_FRAG = `#version 300 es
@@ -55,16 +58,16 @@ uniform sampler2D uTex; uniform vec2 uTexel; uniform float uThreshold, uKnee, uR
 out vec4 outColor;
 void main() {
   vec2 uv = gl_FragCoord.xy * uTexel; vec2 d = uTexel * uRadius;
-  vec3 s = texture(uTex, uv).rgb * 4.0;
-  s += texture(uTex, uv + vec2(-d.x, -d.y)).rgb + texture(uTex, uv + vec2(d.x, -d.y)).rgb;
-  s += texture(uTex, uv + vec2(-d.x, d.y)).rgb + texture(uTex, uv + vec2(d.x, d.y)).rgb;
+  vec4 s = texture(uTex, uv) * 4.0;
+  s += texture(uTex, uv + vec2(-d.x, -d.y)) + texture(uTex, uv + vec2(d.x, -d.y));
+  s += texture(uTex, uv + vec2(-d.x, d.y)) + texture(uTex, uv + vec2(d.x, d.y));
   s /= 8.0;
   if (uPrefilter > 0.5) {
-    float luma = dot(s, vec3(0.2126, 0.7152, 0.0722));
+    float luma = dot(s.rgb, vec3(0.2126, 0.7152, 0.0722));
     float w = smoothstep(max(uThreshold - uKnee, 0.0), uThreshold + uKnee, luma);
-    s *= w;
+    s.rgb *= w;
   }
-  outColor = vec4(s, 1.0);
+  outColor = s;
 }`;
 
 const UP_FRAG = `#version 300 es
@@ -84,9 +87,10 @@ void main() {
 
 const FINAL_FRAG = `#version 300 es
 precision highp float;
-uniform sampler2D uScene, uBloom, uFg;
+uniform sampler2D uScene, uBloom, uFg, uWrapNarrow, uWrapWide;
 uniform vec2 uResolution;
 uniform float uBloomIntensity, uHasFg, uWrapSize, uWrapIntensity, uWrapMode;
+uniform float uDofPx, uWrapMix;
 uniform vec3 uWrapTint;
 uniform float uContrast, uSaturation, uVignette, uGrain, uTime;
 out vec4 outColor;
@@ -99,18 +103,27 @@ vec3 softLight(vec3 a, vec3 b) {
 }
 void main() {
   vec2 uv = gl_FragCoord.xy / uResolution;
-  vec3 col = texture(uScene, uv).rgb + texture(uBloom, uv).rgb * uBloomIntensity;
+  vec3 base = texture(uScene, uv).rgb;
+  // Depth of field: 24 golden-angle samples on a disc; radius comes from the layer depth.
+  if (uDofPx > 0.25) {
+    float radius = uDofPx / uResolution.y;
+    vec3 acc = vec3(0.0);
+    for (int i = 0; i < 24; i++) {
+      float fi = float(i);
+      float r = sqrt((fi + 0.5) / 24.0);
+      float th = fi * 2.39996323;
+      acc += texture(uScene, uv + vec2(cos(th), sin(th)) * r * radius).rgb;
+    }
+    base = acc / 24.0;
+  }
+  vec3 col = base + texture(uBloom, uv).rgb * uBloomIntensity;
   if (uHasFg > 0.5) {
     vec4 f = texture(uFg, uv); float fa = clamp(f.a, 0.0, 1.0);
     vec3 fg = pow(max(f.rgb, 0.0), vec3(2.2));
-    float aBlur = 0.0; vec3 bgBlur = vec3(0.0);
-    for (int i = 0; i < 12; i++) {
-      float ang = float(i) * 0.5235988 + 0.3;
-      vec2 off = vec2(cos(ang), sin(ang)) * uWrapSize * (mod(float(i), 2.0) < 0.5 ? 0.55 : 1.0);
-      aBlur += texture(uFg, uv + off).a;
-      bgBlur += texture(uScene, uv + off).rgb;
-    }
-    aBlur /= 12.0; bgBlur /= 12.0;
+    // Multi-scale wrap: quarter-res (narrow) and eighth-res (wide) from the wrap pyramid.
+    vec4 narrow = texture(uWrapNarrow, uv), wide = texture(uWrapWide, uv);
+    vec4 blurred = mix(narrow, wide, uWrapMix);
+    float aBlur = blurred.a; vec3 bgBlur = blurred.rgb;
     vec3 wrapLight = bgBlur * uWrapTint * uWrapIntensity;
     vec3 litFg = uWrapMode < 0.5 ? screenBlend(fg, wrapLight) : softLight(fg, wrapLight);
     // spilled light just outside the silhouette, weighted by the blurred alpha
@@ -165,6 +178,10 @@ export class ProCompositor {
     let dw = w, dh = h;
     for (let i = 0; i < 4; i++) { dw = Math.max(1, Math.floor(dw / 2)); dh = Math.max(1, Math.floor(dh / 2)); this.down.push(this.target(dw, dh)); }
     for (let i = 0; i < 3; i++) this.up.push(this.target(this.down[i].w, this.down[i].h));
+    // Wrap pyramid: scene RGB + foreground alpha (stored in the scene target's alpha) at half, quarter and eighth.
+    this.wrap = [];
+    let fw = w, fh = h;
+    for (let i = 0; i < 3; i++) { fw = Math.max(1, Math.floor(fw / 2)); fh = Math.max(1, Math.floor(fh / 2)); this.wrap.push(this.target(fw, fh)); }
     this.quad = buffer;
     this.prevCamera = null;
   }
@@ -222,7 +239,13 @@ export class ProCompositor {
     const { time = 0, mix = 0, zoom = 1, rotate = 0, shakeX = 0, shakeY = 0, chroma = 0, distort = 0,
       bloomThreshold = 0.55, bloomKnee = 0.2, bloomRadius = 1, bloomIntensity = 0.6,
       contrast = 0.3, saturation = 1.05, vignette = 0.25, grain = 0.02,
-      wrapSize = 0.02, wrapIntensity = 0.5, wrapTint = [1, 1, 1], wrapMode = 'screen', motionBlur = true, motionBlurSamples = 14 } = options;
+      wrapSize = 0.02, wrapIntensity = 0.5, wrapTint = [1, 1, 1], wrapMode = 'screen', motionBlur = true, motionBlurSamples = 14,
+      dofFocusDistance = 0, dofBlurRadius = 0, dofAperture = 0, dofBgDepth = 1 } = options;
+    // Z-depth to defocus: pro-math.depthOfFieldPx(depth, focus, aperture), clamped to blurRadius px.
+    const dofPx = dofBlurRadius > 0 && dofAperture > 0
+      ? Math.min(dofBlurRadius, depthOfFieldPx(dofBgDepth, dofFocusDistance, dofAperture)) : 0;
+    // wrapSize picks the blend between the 1/4 (narrow) and 1/8 (wide) pyramid levels.
+    const wrapMix = Math.min(1, Math.max(0, (wrapSize - 0.008) / 0.04));
     const camera = { zoom, rotate, shakeX, shakeY };
     let delta = options.cameraDelta;
     if (!delta) {
@@ -236,12 +259,25 @@ export class ProCompositor {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.scene.fbo); gl.viewport(0, 0, w, h);
     this.setProgram('scene'); const s = U.scene;
     this.bind(0, this.tex[0], s.uA); this.bind(1, this.tex[1], s.uB);
+    if (this.tex[2]) this.bind(2, this.tex[2], s.uFg);
+    gl.uniform1f(s.uHasFg, this.hasForeground && this.tex[2] ? 1 : 0);
     gl.uniform2f(s.uResolution, w, h); gl.uniform2f(s.uShake, shakeX, shakeY);
     gl.uniform1f(s.uMix, mix); gl.uniform1f(s.uZoom, zoom); gl.uniform1f(s.uRotate, rotate);
     gl.uniform1f(s.uChroma, chroma); gl.uniform1f(s.uDistort, distort);
     gl.uniform1f(s.uMbZoom, delta.zoom ?? 0); gl.uniform1f(s.uMbRotate, delta.rotate ?? 0);
     gl.uniform2f(s.uMbShake, delta.shakeX ?? 0, delta.shakeY ?? 0); gl.uniform1f(s.uMbSamples, samples);
     this.draw('scene');
+
+    // 1b. wrap pyramid: downsample scene rgb + foreground alpha at half, quarter, eighth (5-tap, no threshold)
+    for (let i = 0; i < 3; i++) {
+      const source = i === 0 ? this.scene : this.wrap[i - 1], target = this.wrap[i];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo); gl.viewport(0, 0, target.w, target.h);
+      this.setProgram('down'); const wd = U.down;
+      this.bind(0, source.texture, wd.uTex);
+      gl.uniform2f(wd.uTexel, 1 / target.w, 1 / target.h); gl.uniform1f(wd.uRadius, 1);
+      gl.uniform1f(wd.uThreshold, 0); gl.uniform1f(wd.uKnee, 0); gl.uniform1f(wd.uPrefilter, 0);
+      this.draw('down');
+    }
 
     // 2. dual-Kawase downsample chain, threshold+knee on the first (half-res) pass
     for (let i = 0; i < 4; i++) {
@@ -268,10 +304,12 @@ export class ProCompositor {
     this.setProgram('final'); const f = U.final;
     this.bind(0, this.scene.texture, f.uScene); this.bind(1, lower.texture, f.uBloom);
     if (this.tex[2]) this.bind(2, this.tex[2], f.uFg);
+    this.bind(3, this.wrap[1].texture, f.uWrapNarrow); this.bind(4, this.wrap[2].texture, f.uWrapWide);
     gl.uniform2f(f.uResolution, w, h); gl.uniform1f(f.uBloomIntensity, bloomIntensity);
     gl.uniform1f(f.uHasFg, this.hasForeground && this.tex[2] ? 1 : 0);
     gl.uniform1f(f.uWrapSize, wrapSize); gl.uniform1f(f.uWrapIntensity, wrapIntensity);
     gl.uniform3f(f.uWrapTint, wrapTint[0], wrapTint[1], wrapTint[2]); gl.uniform1f(f.uWrapMode, wrapMode === 'softlight' ? 1 : 0);
+    gl.uniform1f(f.uWrapMix, wrapMix); gl.uniform1f(f.uDofPx, dofPx);
     gl.uniform1f(f.uContrast, contrast); gl.uniform1f(f.uSaturation, saturation); gl.uniform1f(f.uVignette, vignette);
     gl.uniform1f(f.uGrain, grain); gl.uniform1f(f.uTime, time);
     this.draw('final');

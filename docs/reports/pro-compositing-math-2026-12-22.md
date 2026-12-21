@@ -110,3 +110,25 @@ wrap strength; it shows the passes run and compose.
 
 Still not implemented: optical-flow slow motion (RIFE/FILM external), multi-level light-wrap blur
 (single 12-tap ring), DOF pass in WebGL, per-axis directional blur independent from camera delta.
+
+## Stage 3: multi-scale wrap, shader DOF, presets, RIFE bridge
+
+- **Multi-scale Light Wrap**: the scene target now stores foreground alpha in its alpha channel; a
+  wrap pyramid (half/quarter/eighth, 5-tap downsample, no threshold) is sampled in the final pass
+  at 1/4 (narrow) and 1/8 (wide); `wrapSize` blends between the levels (`uWrapMix = clamp((wrapSize-0.008)/0.04)`),
+  with `wrapIntensity`, `wrapTint`, `wrapMode` (screen/softlight) and a soft outer halo.
+- **Shader DOF** (final pass): 24-sample golden-angle disc (`r = sqrt((i+0.5)/N)`, `theta = i*2.39996323`)
+  applied to the background scene before bloom; radius in px = `min(dofBlurRadius, depthOfFieldPx(dofBgDepth, dofFocusDistance, dofAperture))`
+  from `pro-math.mjs`; the foreground character is composited crisp. Parameters: `dofFocusDistance`,
+  `dofBlurRadius`, `dofAperture`, `dofBgDepth`.
+- **`pro-presets.mjs`**: four tuned presets — `hardImpact` (snap zoom, Perlin shake, bloom spike,
+  chroma/barrel at the impact), `smoothFlow` (expoOut glide, camera-delta radial blur, soft grade),
+  `neonAnime` (S-curve contrast, low bloom threshold + soft knee, saturated Light Wrap),
+  `parallax25D` (camera push, DOF focus pull by depth, film grain). Each: `evaluate(progress,{width,height}) → render options`.
+- **`rife-velocity.mjs`**: Speed Ramp keypoints `[{t,speed}]` → `plan.json`
+  (`openmotion.rife-plan.v1`: output frames, sourceFrame fractions, which frames need interpolation)
+  and a guarded `--engine <rife-ncnn-vulkan>` hook; `--plan-only` writes the plan without running.
+  RIFE itself is not installed here; optical-flow slow motion remains an external step.
+- **Stage-3 demo**: `pro-demo3.mp4` — 960x540, 30 fps, 8 s, 14.3 s render: 2 s each of
+  hardImpact → smoothFlow → neonAnime → parallax25D over the 120 real frames + alpha character with
+  wrap pyramid and DOF in parallax25D; contact sheet `sheet4.jpg`. Builder: `pro-demo/build3.mjs`.
