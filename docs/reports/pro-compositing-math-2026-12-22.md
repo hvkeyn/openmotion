@@ -233,3 +233,48 @@ Still open: quality of the weightless GrabCut fallback is coarse (edge artifacts
 (BiRefNet / isnet-anime) are wired but not installed here; no alpha-matting research model (video
 matting) used; per-frame mask files were added to `auditFrames` (`index.frames[].mask`).
 
+
+## Stage 7: self-healing render loop (`pro-healer.mjs`)
+
+**End-to-end pipeline:** `Input -> Matting + Audio -> Presets -> WebGL2 -> QA Self-Healing -> Final MP4`
+
+```
+video/image + audio
+  ├─ pro-matting.mjs → matting_worker.py → fg/*.png + bg/*.jpg + layers-manifest.json
+  └─ pro-audio.mjs   → audio-timeline.json (bpm, beats, onsets, sections, timeline)
+                ↓  timeline entry resolves preset (priority: hardImpact > neonAnime > parallax25D > smoothFlow)
+        PRO_PRESETS.evaluate(p, ctx, overrides)   ← overrides from pro-healer
+                ↓
+        ProCompositor (WebGL2): scene + motion blur → wrap pyramid + DOF → dual-Kawase bloom → grade
+                ↓ HyperFrames render
+        QA frames + per-frame fg alpha mask (ffmpeg, cv2) → pro-qa.mjs auditFrames → qa-report.json
+                ↓ PASS → Final MP4
+                ↓ WARN → healPresetOverrides() → overridesByPreset → re-render (max 3 iterations)
+```
+
+- `healPresetOverrides(qaReport, currentOverrides, {iteration})` -> `openmotion.heal-patch.v1`
+  `{iteration, healed, overridesByPreset, appliedRules[]}` (`healed` = this patch made changes). Rules:
+  - `BLOOM_OVEREXPOSURE`: excess = `clipShareMax/0.05 - 1`; `bloomIntensityMul *= clamp(0.45, 0.8, 0.78 - 0.08*excess)`,
+    `bloomThresholdAdd += 0.08`, plus an exposure trim `exposureMul *= clamp(0.75, 0.97, 1 - 0.1*excess)` to pull already
+    clipped source highlights back under 0.98.
+  - `BORDER_ARTIFACT`: `shakeScale *= 0.75`, `zoomBulgeScale *= 0.8`, `barrelScale *= 0.75` (clamped floors 0.25/0.3/0.2).
+  - `HARSH_CUTOUT`: `wrapIntensityMul *= 1.25`, `wrapSizeAdd += 0.006`.
+  - `FLAT_CONTRAST`: `contrastMul *= 1.15`, `saturationMul *= 1.05`; `DARK_FRAME`: `exposureMul *= 1.12`, `contrastMul *= 1.05`;
+    `WASHED_OUT`: `exposureMul *= 0.9`, `contrastMul *= 1.08` (clamped 0.6..1.6 / 0.5..2).
+- `pro-presets.mjs`: `evaluate(progress, ctx, overrides)` — existing two-argument calls still work. `applyPresetOverrides`
+  scales bloom, shake/rotate, zoom bulge, barrel, chroma, wrap, contrast/saturation and exposure without mutating defaults.
+- `ProCompositor` gained an `exposure` uniform (final pass, multiply before gamma encode). `pro-qa.mjs` border check now
+  also compares the outer-ring dark share with the inner 2-12 px band (`innerDarkShare`): dark pixels that are scene content
+  are not a border hole; `BORDER_ARTIFACT` requires border dark share >2% AND > inner +1% (or border/interior brightness <0.45).
+- `renderWithSelfHealing({render, audit, maxIterations=3, initialOverrides, onIteration})`: render → audit → if every
+  preset PASS stop/accepted; else heal, record the iteration (overrides, summary, patch, appliedRules), re-render.
+  Returns `{accepted, iterations, overrides, history, video, report}`; never exceeds `maxIterations`.
+
+**Run on `pro-demo-matting` (Tsaritsa 5.0-9.0 s, build5):** iteration 0 (empty overrides) → 4 PASS / 8 WARN
+(`BLOOM_OVEREXPOSURE` only after border refinement; the earlier border warnings were content-dark edges, borderMean/innerMean
+≈0.99–1.0). Heal: `bloomIntensityMul 0.6365`, `bloomThresholdAdd 0.08`, `exposureMul 0.8206` → iteration 1: **12/12 PASS**,
+clipShareMax 0, edge contrast max 0.042 (no HARSH_CUTOUT), dynamic range min 0.48. Accepted in **2 iterations**;
+final video `pro-demo-healed.mp4` (= `pro-demo-healed-i1.mp4`); `heal-history.json`, `heal-final-summary.json`.
+- **Tests**: `tests/cloud/pro-healer.test.ts` (5 pass): patch per QA code, severity-scaled bloom cut, border/shake scales,
+  wrap increase, grade fields, idempotent PASS, clamped extremes, override application on `evaluate` without mutation,
+  loop stops on PASS and caps at `maxIterations`.

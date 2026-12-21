@@ -25,7 +25,7 @@ export function analyzeFrame(rgba, { width, height, mask = null, preset = null, 
   const t = { ...DEFAULT_THRESHOLDS, ...thresholds };
   const n = width * height;
   const luma = new Float32Array(n);
-  let clip = 0, darkBorder = 0, borderCount = 0, borderSum = 0, innerSum = 0, innerCount = 0;
+  let clip = 0, darkBorder = 0, innerDark = 0, borderCount = 0, borderSum = 0, innerSum = 0, innerCount = 0;
   const hist = new Uint32Array(256);
   for (let i = 0, p = 0; i < n; i++, p += 4) {
     const l = lumaOf(rgba[p], rgba[p + 1], rgba[p + 2]); luma[i] = l;
@@ -38,12 +38,15 @@ export function analyzeFrame(rgba, { width, height, mask = null, preset = null, 
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const i = y * width + x;
     if (x < x0 || y < y0 || x >= width - x0 || y >= height - y0) { borderCount++; borderSum += luma[i]; if (luma[i] < 0.02) darkBorder++; }
-    else if (x < x0 + 10 || y < y0 + 10 || x >= width - x0 - 10 || y >= height - y0 - 10) { innerSum += luma[i]; innerCount++; }
+    else if (x < x0 + 10 || y < y0 + 10 || x >= width - x0 - 10 || y >= height - y0 - 10) { innerSum += luma[i]; innerCount++; if (luma[i] < 0.02) innerDark++; }
   }
   const clipShare = clip / n;
   const borderMean = borderSum / Math.max(1, borderCount), innerMean = innerSum / Math.max(1, innerCount);
   const borderRatio = borderMean / Math.max(1e-6, innerMean);
   const borderDarkShare = darkBorder / Math.max(1, borderCount);
+  // Dark pixels that already exist 2-12 px inside are scene content, not a border hole: compare against the inner band.
+  const innerDarkShare = innerDark / Math.max(1, innerCount);
+  const borderDarkExcess = borderDarkShare - innerDarkShare;
 
   // Edge Wrap Contrast: along the feathered alpha edge, compare inside vs outside 4 px along the mask gradient.
   let edge = null;
@@ -80,9 +83,9 @@ export function analyzeFrame(rgba, { width, height, mask = null, preset = null, 
     value: { contrast: Number(edge.meanContrast.toFixed(3)), color: Number(edge.meanColor.toFixed(3)) }, limit: { contrast: t.edgeContrast, color: t.edgeColor },
     message: `edge luma jump ${edge.meanContrast.toFixed(2)}, colour jump ${edge.meanColor.toFixed(2)} along the alpha boundary`,
     recommendation: 'increase wrapIntensity or wrapSize (multi-scale Light Wrap), or soften the cutout' });
-  if (borderDarkShare > t.borderDarkShare || borderRatio < t.borderRatioMin) issues.push({ code: 'BORDER_ARTIFACT', severity: 'WARN',
-    value: { darkShare: Number(borderDarkShare.toFixed(3)), borderRatio: Number(borderRatio.toFixed(3)) },
-    message: `border dark share ${(borderDarkShare * 100).toFixed(1)}%, border/interior brightness ${borderRatio.toFixed(2)}`,
+  if ((borderDarkShare > t.borderDarkShare && borderDarkExcess > 0.01) || borderRatio < t.borderRatioMin) issues.push({ code: 'BORDER_ARTIFACT', severity: 'WARN',
+    value: { darkShare: Number(borderDarkShare.toFixed(3)), innerDarkShare: Number(innerDarkShare.toFixed(3)), borderRatio: Number(borderRatio.toFixed(3)) },
+    message: `border dark share ${(borderDarkShare * 100).toFixed(1)}% (inner ${(innerDarkShare * 100).toFixed(1)}%), border/interior brightness ${borderRatio.toFixed(2)}`,
     recommendation: 'check mirrorUV at extreme zoom / shake: the frame edge is uncovered or repeating' });
   if (p90 - p10 < t.rangeMin) issues.push({ code: 'FLAT_CONTRAST', severity: 'WARN', value: Number((p90 - p10).toFixed(3)),
     message: `luma p10 ${p10.toFixed(2)} to p90 ${p90.toFixed(2)} is flat`, recommendation: 'add contrast / S-curve or check the source grade' });
@@ -91,7 +94,7 @@ export function analyzeFrame(rgba, { width, height, mask = null, preset = null, 
   if (p10 > t.p10Max) issues.push({ code: 'WASHED_OUT', severity: 'WARN', value: Number(p10.toFixed(3)), message: `p10 luma ${p10.toFixed(2)} is white` });
 
   return { preset, peak, status: issues.length ? 'WARN' : 'PASS',
-    metrics: { clipShare: Number(clipShare.toFixed(4)), borderDarkShare: Number(borderDarkShare.toFixed(4)), borderMean: Number(borderMean.toFixed(3)),
+    metrics: { clipShare: Number(clipShare.toFixed(4)), borderDarkShare: Number(borderDarkShare.toFixed(4)), innerDarkShare: Number(innerDarkShare.toFixed(4)), borderMean: Number(borderMean.toFixed(3)),
       innerMean: Number(innerMean.toFixed(3)), borderRatio: Number(borderRatio.toFixed(3)), p10: Number(p10.toFixed(3)), p50: Number(median.toFixed(3)),
       p90: Number(p90.toFixed(3)), dynamicRange: Number((p90 - p10).toFixed(3)), ...(edge ? { edge } : {}) },
     issues };

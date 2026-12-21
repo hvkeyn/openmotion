@@ -90,7 +90,7 @@ precision highp float;
 uniform sampler2D uScene, uBloom, uFg, uWrapNarrow, uWrapWide;
 uniform vec2 uResolution;
 uniform float uBloomIntensity, uHasFg, uWrapSize, uWrapIntensity, uWrapMode;
-uniform float uDofPx, uWrapMix;
+uniform float uDofPx, uWrapMix, uExposure;
 uniform vec3 uWrapTint;
 uniform float uContrast, uSaturation, uVignette, uGrain, uTime;
 out vec4 outColor;
@@ -135,6 +135,7 @@ void main() {
   col = mix(vec3(luma), col, uSaturation);
   col *= 1.0 - uVignette * smoothstep(0.35, 0.85, length(uv - 0.5));
   col += (hash(uv * uResolution + uTime * 311.0) - 0.5) * uGrain;
+  col *= uExposure;
   outColor = vec4(pow(max(col, 0.0), vec3(1.0 / 2.2)), 1.0);
 }`;
 
@@ -240,7 +241,7 @@ export class ProCompositor {
       bloomThreshold = 0.55, bloomKnee = 0.2, bloomRadius = 1, bloomIntensity = 0.6,
       contrast = 0.3, saturation = 1.05, vignette = 0.25, grain = 0.02,
       wrapSize = 0.02, wrapIntensity = 0.5, wrapTint = [1, 1, 1], wrapMode = 'screen', motionBlur = true, motionBlurSamples = 14,
-      dofFocusDistance = 0, dofBlurRadius = 0, dofAperture = 0, dofBgDepth = 1 } = options;
+      dofFocusDistance = 0, dofBlurRadius = 0, dofAperture = 0, dofBgDepth = 1, exposure = 1 } = options;
     // Z-depth to defocus: pro-math.depthOfFieldPx(depth, focus, aperture), clamped to blurRadius px.
     const dofPx = dofBlurRadius > 0 && dofAperture > 0
       ? Math.min(dofBlurRadius, depthOfFieldPx(dofBgDepth, dofFocusDistance, dofAperture)) : 0;
@@ -309,7 +310,7 @@ export class ProCompositor {
     gl.uniform1f(f.uHasFg, this.hasForeground && this.tex[2] ? 1 : 0);
     gl.uniform1f(f.uWrapSize, wrapSize); gl.uniform1f(f.uWrapIntensity, wrapIntensity);
     gl.uniform3f(f.uWrapTint, wrapTint[0], wrapTint[1], wrapTint[2]); gl.uniform1f(f.uWrapMode, wrapMode === 'softlight' ? 1 : 0);
-    gl.uniform1f(f.uWrapMix, wrapMix); gl.uniform1f(f.uDofPx, dofPx);
+    gl.uniform1f(f.uWrapMix, wrapMix); gl.uniform1f(f.uDofPx, dofPx); gl.uniform1f(f.uExposure, exposure);
     gl.uniform1f(f.uContrast, contrast); gl.uniform1f(f.uSaturation, saturation); gl.uniform1f(f.uVignette, vignette);
     gl.uniform1f(f.uGrain, grain); gl.uniform1f(f.uTime, time);
     this.draw('final');
