@@ -1,92 +1,143 @@
-/** WebGL2 post/compositor for the professional effects layer (single canvas, no dependencies).
- * One pass: shot transition, rotation/zoom/shake, barrel distortion, radial chromatic aberration,
- * multi-radius bright glow in linear light, S-curve, saturation, vignette and film grain.
- * Create after the DOM:
- *   const comp = new ProCompositor(canvas); comp.setTexture(0, imageA); comp.setTexture(1, imageB);
- *   comp.render({ time, mix, zoom, rotate, shakeX, shakeY, chroma, distort, glow, threshold, contrast, saturation, vignette, grain });
- */
+/** OpenMotion ProCompositor (WebGL2).
+ * Pipeline: scene (transition/camera/chroma/distortion + multi-sample motion blur) -> linear HDR
+ * scene target -> dual-Kawase bloom (4 downsample 5-tap, 4 upsample 9-tap tent, threshold+knee)
+ * -> final pass: light wrap for an RGBA foreground layer, S-curve, saturation, vignette, grain.
+ * Usage: const c = new ProCompositor(canvas); c.setTexture(0, imgA); c.setTexture(1, imgB);
+ *        c.setForeground(fgPngWithAlpha); c.render({ time, mix, zoom, rotate, shakeX, shakeY,
+ *        chroma, distort, bloomThreshold, bloomKnee, bloomRadius, bloomIntensity, wrapSize,
+ *        wrapIntensity, wrapTint, wrapMode, contrast, saturation, vignette, grain });
+ * Motion blur is derived from the delta of zoom/rotate/shake between consecutive render() calls;
+ * pass `motionBlur:false` to disable, or `cameraDelta:{zoom,rotate,shakeX,shakeY,samples}` to override. */
+
 const VERT = `#version 300 es
 in vec2 aPos; out vec2 vUv;
 void main() { vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }`;
 
-const FRAG = `#version 300 es
+const SCENE_FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D uA, uB;
-uniform vec2 uResolution, uShake;
-uniform float uMix, uZoom, uRotate, uChroma, uDistort, uGlow, uThreshold;
-uniform float uContrast, uSaturation, uVignette, uGrain, uTime;
+uniform vec2 uResolution, uShake, uMbShake;
+uniform float uMix, uZoom, uRotate, uChroma, uDistort, uMbZoom, uMbRotate, uMbSamples;
 out vec4 outColor;
 
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
-
 vec2 mirrorUv(vec2 uv) { vec2 t = mod(uv, 2.0); return 1.0 - abs(1.0 - t); }
-
-vec2 sceneUv(vec2 uv) {
-  vec2 c = uv - 0.5;
-  float a = radians(uRotate);
-  c = mat2(cos(a), -sin(a), sin(a), cos(a)) * c / uZoom + uShake;
-  vec2 p = c + 0.5;
-  vec2 q = p * 2.0 - 1.0;
+vec2 sceneUv(vec2 uv, float zoom, float rotate, vec2 shake) {
+  vec2 c = uv - 0.5; float a = radians(rotate);
+  c = mat2(cos(a), -sin(a), sin(a), cos(a)) * c / zoom + shake;
+  vec2 q = (c + 0.5) * 2.0 - 1.0;
   q *= 1.0 + uDistort * dot(q, q);
   return q * 0.5 + 0.5;
 }
-
 vec3 sampleRgb(sampler2D tex, vec2 uv, vec2 ca) {
-  vec3 c;
-  c.r = texture(tex, mirrorUv(uv + ca)).r;
-  c.g = texture(tex, mirrorUv(uv)).g;
-  c.b = texture(tex, mirrorUv(uv - ca)).b;
-  return c;
+  return vec3(texture(tex, mirrorUv(uv + ca)).r, texture(tex, mirrorUv(uv)).g, texture(tex, mirrorUv(uv - ca)).b);
 }
-
-vec3 linearize(vec3 c) { return pow(max(c, 0.0), vec3(2.2)); }
-vec3 encode(vec3 c) { return pow(max(c, 0.0), vec3(1.0 / 2.2)); }
-
-vec3 sceneAt(vec2 uv, float chroma) {
-  float rad = length(uv - 0.5);
-  vec2 ca = (uv - 0.5) * chroma * rad;
-  vec3 a = sampleRgb(uA, sceneUv(uv), ca);
-  vec3 b = sampleRgb(uB, sceneUv(uv), ca);
-  return mix(a, b, uMix);
+vec3 sceneAt(vec2 uv, float zoom, float rotate, vec2 shake) {
+  float rad = length(uv - 0.5); vec2 ca = (uv - 0.5) * uChroma * rad;
+  vec2 p = sceneUv(uv, zoom, rotate, shake);
+  return mix(sampleRgb(uA, p, ca), sampleRgb(uB, p, ca), uMix);
 }
-
 void main() {
   vec2 uv = gl_FragCoord.xy / uResolution;
-  vec3 col = sceneAt(uv, uChroma);
-  col = linearize(col);
-
-  // Multi-radius glow: thresholded bright pass, two rings of 8 directional samples.
-  vec3 bright = max(col - uThreshold, 0.0);
-  vec3 glow = vec3(0.0);
-  float aspect = uResolution.x / uResolution.y;
-  for (int ring = 0; ring < 2; ring++) {
-    float radius = (ring == 0 ? 0.012 : 0.032) * uGlow;
-    for (int i = 0; i < 8; i++) {
-      float ang = float(i) * 0.785398 + float(ring) * 0.4;
-      vec2 off = vec2(cos(ang) / aspect, sin(ang)) * radius;
-      vec3 s = linearize(sceneAt(uv + off, 0.0));
-      glow += max(s - uThreshold, 0.0);
-    }
+  int count = int(uMbSamples + 0.5);
+  vec3 col = vec3(0.0);
+  for (int i = 0; i < 16; i++) {
+    if (i >= count) break;
+    float f = count > 1 ? float(i) / float(count - 1) : 1.0;
+    col += sceneAt(uv, uZoom - uMbZoom * (1.0 - f), uRotate - uMbRotate * (1.0 - f), uShake - uMbShake * (1.0 - f));
   }
-  col += glow * (uGlow * 0.06);
+  col /= float(count);
+  outColor = vec4(pow(max(col, 0.0), vec3(2.2)), 1.0);
+}`;
 
-  // S-curve, saturation, vignette, grain in linear-ish space.
+const DOWN_FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D uTex; uniform vec2 uTexel; uniform float uThreshold, uKnee, uRadius, uPrefilter;
+out vec4 outColor;
+void main() {
+  vec2 uv = gl_FragCoord.xy * uTexel; vec2 d = uTexel * uRadius;
+  vec3 s = texture(uTex, uv).rgb * 4.0;
+  s += texture(uTex, uv + vec2(-d.x, -d.y)).rgb + texture(uTex, uv + vec2(d.x, -d.y)).rgb;
+  s += texture(uTex, uv + vec2(-d.x, d.y)).rgb + texture(uTex, uv + vec2(d.x, d.y)).rgb;
+  s /= 8.0;
+  if (uPrefilter > 0.5) {
+    float luma = dot(s, vec3(0.2126, 0.7152, 0.0722));
+    float w = smoothstep(max(uThreshold - uKnee, 0.0), uThreshold + uKnee, luma);
+    s *= w;
+  }
+  outColor = vec4(s, 1.0);
+}`;
+
+const UP_FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D uLower, uHigher; uniform vec2 uTexel; uniform float uRadius;
+out vec4 outColor;
+void main() {
+  vec2 uv = gl_FragCoord.xy * uTexel; vec2 d = uTexel * uRadius;
+  vec3 s = texture(uLower, uv).rgb * 4.0;
+  s += (texture(uLower, uv + vec2(-d.x, 0.0)).rgb + texture(uLower, uv + vec2(d.x, 0.0)).rgb
+      + texture(uLower, uv + vec2(0.0, -d.y)).rgb + texture(uLower, uv + vec2(0.0, d.y)).rgb) * 2.0;
+  s += texture(uLower, uv + vec2(-d.x, -d.y)).rgb + texture(uLower, uv + vec2(d.x, -d.y)).rgb
+     + texture(uLower, uv + vec2(-d.x, d.y)).rgb + texture(uLower, uv + vec2(d.x, d.y)).rgb;
+  s = s / 16.0 + texture(uHigher, uv).rgb;
+  outColor = vec4(s, 1.0);
+}`;
+
+const FINAL_FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D uScene, uBloom, uFg;
+uniform vec2 uResolution;
+uniform float uBloomIntensity, uHasFg, uWrapSize, uWrapIntensity, uWrapMode;
+uniform vec3 uWrapTint;
+uniform float uContrast, uSaturation, uVignette, uGrain, uTime;
+out vec4 outColor;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+vec3 screenBlend(vec3 a, vec3 b) { return 1.0 - (1.0 - clamp(a, 0.0, 1.0)) * (1.0 - clamp(b, 0.0, 1.0)); }
+vec3 softLight(vec3 a, vec3 b) {
+  vec3 lo = 2.0 * a * b + a * a * (1.0 - 2.0 * b);
+  vec3 hi = sqrt(a) * (2.0 * b - 1.0) + 2.0 * a * (1.0 - b);
+  return mix(lo, hi, step(0.5, b));
+}
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  vec3 col = texture(uScene, uv).rgb + texture(uBloom, uv).rgb * uBloomIntensity;
+  if (uHasFg > 0.5) {
+    vec4 f = texture(uFg, uv); float fa = clamp(f.a, 0.0, 1.0);
+    vec3 fg = pow(max(f.rgb, 0.0), vec3(2.2));
+    float aBlur = 0.0; vec3 bgBlur = vec3(0.0);
+    for (int i = 0; i < 12; i++) {
+      float ang = float(i) * 0.5235988 + 0.3;
+      vec2 off = vec2(cos(ang), sin(ang)) * uWrapSize * (mod(float(i), 2.0) < 0.5 ? 0.55 : 1.0);
+      aBlur += texture(uFg, uv + off).a;
+      bgBlur += texture(uScene, uv + off).rgb;
+    }
+    aBlur /= 12.0; bgBlur /= 12.0;
+    vec3 wrapLight = bgBlur * uWrapTint * uWrapIntensity;
+    vec3 litFg = uWrapMode < 0.5 ? screenBlend(fg, wrapLight) : softLight(fg, wrapLight);
+    // spilled light just outside the silhouette, weighted by the blurred alpha
+    vec3 halo = wrapLight * (1.0 - fa) * smoothstep(0.03, 0.55, aBlur);
+    col = screenBlend(mix(col, litFg, fa), halo);
+  }
   col = mix(col, col * col * (3.0 - 2.0 * col), uContrast);
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(luma), col, uSaturation);
-  float d = length(uv - 0.5);
-  col *= 1.0 - uVignette * smoothstep(0.35, 0.85, d);
+  col *= 1.0 - uVignette * smoothstep(0.35, 0.85, length(uv - 0.5));
   col += (hash(uv * uResolution + uTime * 311.0) - 0.5) * uGrain;
-
-  outColor = vec4(encode(col), 1.0);
+  outColor = vec4(pow(max(col, 0.0), vec3(1.0 / 2.2)), 1.0);
 }`;
 
 function compile(gl, type, source) {
   const shader = gl.createShader(type);
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
+  gl.shaderSource(shader, source); gl.compileShader(shader);
   if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error('shader: ' + gl.getShaderInfoLog(shader));
   return shader;
+}
+function program(gl, fragment) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, VERT));
+  gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fragment));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
+  return p;
 }
 
 export class ProCompositor {
@@ -95,53 +146,136 @@ export class ProCompositor {
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true });
     if (!gl) throw new Error('WebGL2 is not available');
     this.gl = gl;
-    const program = gl.createProgram();
-    gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERT));
-    gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, FRAG));
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(program));
-    this.program = program;
-    gl.useProgram(program);
-    const buffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    this.programs = { scene: program(gl, SCENE_FRAG), down: program(gl, DOWN_FRAG), up: program(gl, UP_FRAG), final: program(gl, FINAL_FRAG) };
+    const buffer = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    const location = gl.getAttribLocation(program, 'aPos');
-    gl.enableVertexAttribArray(location);
-    gl.vertexAttribPointer(location, 2, gl.FLOAT, false, 0, 0);
+    this.attributes = {};
+    for (const name of Object.keys(this.programs)) this.attributes[name] = gl.getAttribLocation(this.programs[name], 'aPos');
     this.uniforms = {};
-    for (const name of ['uA', 'uB', 'uResolution', 'uShake', 'uMix', 'uZoom', 'uRotate', 'uChroma', 'uDistort',
-      'uGlow', 'uThreshold', 'uContrast', 'uSaturation', 'uVignette', 'uGrain', 'uTime']) {
-      this.uniforms[name] = gl.getUniformLocation(program, name);
+    for (const [name, prog] of Object.entries(this.programs)) {
+      const map = {}; const count = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
+      for (let i = 0; i < count; i++) { const info = gl.getActiveUniform(prog, i); if (info) map[info.name.replace(/\[0\]$/, '')] = gl.getUniformLocation(prog, info.name); }
+      this.uniforms[name] = map;
     }
-    this.textures = [];
+    this.floatTargets = Boolean(gl.getExtension('EXT_color_buffer_float'));
+    gl.getExtension('OES_texture_float_linear');
+    const w = canvas.width, h = canvas.height;
+    this.scene = this.target(w, h);
+    this.down = []; this.up = [];
+    let dw = w, dh = h;
+    for (let i = 0; i < 4; i++) { dw = Math.max(1, Math.floor(dw / 2)); dh = Math.max(1, Math.floor(dh / 2)); this.down.push(this.target(dw, dh)); }
+    for (let i = 0; i < 3; i++) this.up.push(this.target(this.down[i].w, this.down[i].h));
+    this.quad = buffer;
+    this.prevCamera = null;
   }
 
-  setTexture(slot, image, { flipY = false } = {}) {
+  target(w, h) {
     const gl = this.gl;
-    if (!this.textures[slot]) { this.textures[slot] = gl.createTexture(); }
-    gl.activeTexture(gl.TEXTURE0 + slot);
-    gl.bindTexture(gl.TEXTURE_2D, this.textures[slot]);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, flipY);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.useProgram(this.program);
-    gl.uniform1i(this.uniforms[slot === 0 ? 'uA' : 'uB'], slot);
+    const texture = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, texture);
+    const internal = this.floatTargets ? gl.RGBA16F : gl.RGBA8, type = this.floatTargets ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, gl.RGBA, type, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('incomplete framebuffer ' + w + 'x' + h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { texture, fbo, w, h };
   }
 
-  render({ time = 0, mix = 0, zoom = 1, rotate = 0, shakeX = 0, shakeY = 0, chroma = 0, distort = 0,
-    glow = 0.4, threshold = 0.55, contrast = 0.35, saturation = 1.05, vignette = 0.25, grain = 0.02 } = {}) {
-    const gl = this.gl, u = this.uniforms;
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.useProgram(this.program);
-    gl.uniform1f(u.uMix, mix); gl.uniform1f(u.uZoom, zoom); gl.uniform1f(u.uRotate, rotate);
-    gl.uniform2f(u.uShake, shakeX, shakeY);
-    gl.uniform1f(u.uChroma, chroma); gl.uniform1f(u.uDistort, distort); gl.uniform1f(u.uGlow, glow);
-    gl.uniform1f(u.uThreshold, threshold); gl.uniform1f(u.uContrast, contrast); gl.uniform1f(u.uSaturation, saturation);
-    gl.uniform1f(u.uVignette, vignette); gl.uniform1f(u.uGrain, grain); gl.uniform1f(u.uTime, time);
-    gl.uniform2f(u.uResolution, this.canvas.width, this.canvas.height);
+  upload(slot) {
+    const gl = this.gl;
+    this.tex = this.tex || {};
+    if (!this.tex[slot]) { this.tex[slot] = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.tex[slot]);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); }
+    return this.tex[slot];
+  }
+  setTexture(slot, image) {
+    const gl = this.gl; const texture = this.upload(slot);
+    gl.activeTexture(gl.TEXTURE0 + slot); gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    return texture;
+  }
+  setForeground(image) {
+    const texture = this.upload(2); const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    this.hasForeground = true; return texture;
+  }
+
+  draw(programName) {
+    const gl = this.gl, p = this.programs[programName];
+    gl.useProgram(p); gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
+    const loc = this.attributes[programName]; gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
+  bind(unit, texture, name) {
+    const gl = this.gl; gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.uniform1i(name, unit);
+  }
+
+  render(options = {}) {
+    const gl = this.gl, canvas = this.canvas, w = canvas.width, h = canvas.height, U = this.uniforms;
+    const { time = 0, mix = 0, zoom = 1, rotate = 0, shakeX = 0, shakeY = 0, chroma = 0, distort = 0,
+      bloomThreshold = 0.55, bloomKnee = 0.2, bloomRadius = 1, bloomIntensity = 0.6,
+      contrast = 0.3, saturation = 1.05, vignette = 0.25, grain = 0.02,
+      wrapSize = 0.02, wrapIntensity = 0.5, wrapTint = [1, 1, 1], wrapMode = 'screen', motionBlur = true, motionBlurSamples = 14 } = options;
+    const camera = { zoom, rotate, shakeX, shakeY };
+    let delta = options.cameraDelta;
+    if (!delta) {
+      const prev = this.prevCamera ?? camera;
+      delta = motionBlur ? { zoom: zoom - prev.zoom, rotate: rotate - prev.rotate, shakeX: shakeX - prev.shakeX, shakeY: shakeY - prev.shakeY } : { zoom: 0, rotate: 0, shakeX: 0, shakeY: 0 };
+    }
+    const samples = motionBlur ? Math.max(1, Math.min(16, delta.samples ?? motionBlurSamples)) : 1;
+    this.prevCamera = camera;
+
+    // 1. scene -> linear HDR target
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.scene.fbo); gl.viewport(0, 0, w, h);
+    this.setProgram('scene'); const s = U.scene;
+    this.bind(0, this.tex[0], s.uA); this.bind(1, this.tex[1], s.uB);
+    gl.uniform2f(s.uResolution, w, h); gl.uniform2f(s.uShake, shakeX, shakeY);
+    gl.uniform1f(s.uMix, mix); gl.uniform1f(s.uZoom, zoom); gl.uniform1f(s.uRotate, rotate);
+    gl.uniform1f(s.uChroma, chroma); gl.uniform1f(s.uDistort, distort);
+    gl.uniform1f(s.uMbZoom, delta.zoom ?? 0); gl.uniform1f(s.uMbRotate, delta.rotate ?? 0);
+    gl.uniform2f(s.uMbShake, delta.shakeX ?? 0, delta.shakeY ?? 0); gl.uniform1f(s.uMbSamples, samples);
+    this.draw('scene');
+
+    // 2. dual-Kawase downsample chain, threshold+knee on the first (half-res) pass
+    for (let i = 0; i < 4; i++) {
+      const source = i === 0 ? this.scene : this.down[i - 1], target = this.down[i];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo); gl.viewport(0, 0, target.w, target.h);
+      this.setProgram('down'); const d = U.down;
+      this.bind(0, source.texture, d.uTex);
+      gl.uniform2f(d.uTexel, 1 / target.w, 1 / target.h); gl.uniform1f(d.uRadius, bloomRadius);
+      gl.uniform1f(d.uThreshold, bloomThreshold); gl.uniform1f(d.uKnee, bloomKnee); gl.uniform1f(d.uPrefilter, i === 0 ? 1 : 0);
+      this.draw('down');
+    }
+    // 3. trough: 9-tap tent upsample from the smallest to half res, adding each down level
+    let lower = this.down[3];
+    for (let i = 2; i >= 0; i--) {
+      const target = this.up[i];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo); gl.viewport(0, 0, target.w, target.h);
+      this.setProgram('up'); const u = U.up;
+      this.bind(0, lower.texture, u.uLower); this.bind(1, this.down[i].texture, u.uHigher);
+      gl.uniform2f(u.uTexel, 1 / target.w, 1 / target.h); gl.uniform1f(u.uRadius, bloomRadius);
+      this.draw('up'); lower = target;
+    }
+    // 4. final composite to the canvas
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h);
+    this.setProgram('final'); const f = U.final;
+    this.bind(0, this.scene.texture, f.uScene); this.bind(1, lower.texture, f.uBloom);
+    if (this.tex[2]) this.bind(2, this.tex[2], f.uFg);
+    gl.uniform2f(f.uResolution, w, h); gl.uniform1f(f.uBloomIntensity, bloomIntensity);
+    gl.uniform1f(f.uHasFg, this.hasForeground && this.tex[2] ? 1 : 0);
+    gl.uniform1f(f.uWrapSize, wrapSize); gl.uniform1f(f.uWrapIntensity, wrapIntensity);
+    gl.uniform3f(f.uWrapTint, wrapTint[0], wrapTint[1], wrapTint[2]); gl.uniform1f(f.uWrapMode, wrapMode === 'softlight' ? 1 : 0);
+    gl.uniform1f(f.uContrast, contrast); gl.uniform1f(f.uSaturation, saturation); gl.uniform1f(f.uVignette, vignette);
+    gl.uniform1f(f.uGrain, grain); gl.uniform1f(f.uTime, time);
+    this.draw('final');
+    this.lastBloom = { levels: this.down.map(level => level.w + 'x' + level.h), float: this.floatTargets };
+  }
+  setProgram(name) { this.gl.useProgram(this.programs[name]); }
 }

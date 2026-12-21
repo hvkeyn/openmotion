@@ -79,3 +79,34 @@ and continuity, damped decay, blur/parallax/DOF/mirror/S-curve — 3 pass.
 - Real motion blur in the WebGL pass (the JS helper uses an isotropic CSS blur; directional
   velocity blur needs a multi-sample shader).
 - Multi-pass Kawase (implemented as a 2-radius 16-sample glow in one pass).
+
+## Stage 2: Dual-Kawase bloom, shader motion blur, Light Wrap
+
+`pro-compositor.mjs` was rewritten as a multi-pass WebGL2 pipeline:
+
+- **Scene pass** -> linear HDR target (RGBA16F, falls back to RGBA8 without EXT_color_buffer_float):
+  transition + camera transform + chroma + barrel + **motion blur**. The shader samples the camera
+  (zoom, rotate, shake) between the previous and the current `render()` values (up to 16 samples,
+  default 14); the delta is computed in JS from `prevCamera`, or passed as `cameraDelta`, and every
+  sample goes through `mirrorUv` so frame edges reflect instead of stretching.
+- **Dual-Kawase bloom**: 4 downsample passes (5-tap, threshold + soft `bloomKnee` on the first
+  half-res pass) -> levels 1/2, 1/4, 1/8, 1/16; then 3 upsample passes (9-tap tent) adding each
+  down level back, all in linear light. Uniforms: `bloomThreshold`, `bloomKnee`, `bloomRadius`,
+  `bloomIntensity`.
+- **Final pass**: scene + bloom; **Light Wrap** for `setForeground(alphaPng)`: 12-tap blurred
+  background and foreground alpha, `wrapLight = bgBlur * wrapTint * wrapIntensity`, foreground
+  blended with `screen` (default) or `soft light` (`wrapMode`), plus a small halo outside the
+  silhouette weighted by the blurred alpha (`wrapSize`, `wrapIntensity`, `wrapTint`); then S-curve,
+  saturation, vignette, grain, gamma encode.
+
+Stage-2 demo (`H:\PROJECTS\_research\pro-demo\build.mjs`, `pro-demo2.mp4`, 960x540, 30 fps, 4 s):
+background = 120 real frames extracted from the Tsaritsa reference (`assets/bg/frame-*.jpg`), an
+alpha cutout `assets/character.png` (elliptical feathered mask from shot-11) on top with Light Wrap,
+snap transition 1.2–1.75 s with zoom bulge, chroma, barrel distortion, radial blur from the zoom
+delta and shake delta. Rendered in 7.8 s. Frames inspected: `peak.png` (1.45 s — radial smear, no
+empty frame edges thanks to mirror UV), `settled.png` (2.4 s — soft wrap light around the character
+edge), `sheet3.jpg`. The alpha cutout is synthetic (masked still) and the demo does not quantify
+wrap strength; it shows the passes run and compose.
+
+Still not implemented: optical-flow slow motion (RIFE/FILM external), multi-level light-wrap blur
+(single 12-tap ring), DOF pass in WebGL, per-axis directional blur independent from camera delta.
