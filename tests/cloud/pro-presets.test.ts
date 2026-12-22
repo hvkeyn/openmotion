@@ -1,4 +1,4 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PRO_PRESETS, applyPresetOverrides, applyStyleToTimeline, PRO_STYLES } from '../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs';
 import { parseProArgs, buildRunConfig, buildDefaultTimeline } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
@@ -71,3 +71,19 @@ test('style flag maps timeline entries to the themed preset and is validated', (
   assert.throws(() => parseProArgs(['--video', 'v.mp4', '--out', 'o.mp4', '--style', 'nope']));
 });
 
+
+test('expanded library: 22 presets, new shader filters and no over-bright bloom presets', () => {
+  assert.equal(Object.keys(PRO_PRESETS).length, 22);
+  for (const name of ['bassDropShake','whipZoomIn','whipZoomOut','spinTransition','flashImpact','digitalGlitch','darkPhonk','crtDatamosh','epicTrailer','godRaysGlow','dramaticSlowMo','anamorphicFlare','goldenSunset','dreamyAnime','animeRemaster']) assert.ok((PRO_PRESETS as any)[name], name);
+  const fields = ['sharpenStrength','clarity','halation','anamorphicStreak','glitchAmount','rgbSplitDir','zoomBlurStrength','spinBlurAngle','letterboxRatio','colorLutPreset'];
+  for (const name of Object.keys(PRO_PRESETS)) {
+    const o: any = (PRO_PRESETS as any)[name].evaluate(0.4, { width: 1280, height: 720 });
+    for (const f of fields) assert.ok(o[f] !== undefined, name + ' missing ' + f);
+    assert.ok(o.bloomIntensity <= 0.8, name + ' bloomIntensity too high: ' + o.bloomIntensity);
+    assert.ok(o.exposure === undefined || o.exposure <= 3.5, name + ' exposure spike too high');
+    assert.ok(o.grain <= 0.02 || name === 'vhsRetro' || name === 'crtDatamosh');
+  }
+  assert.ok((PRO_PRESETS.epicTrailer.evaluate(0.4, { width: 1280, height: 720 }) as any).letterboxRatio === 2.39);
+  assert.ok((PRO_PRESETS.darkPhonk.evaluate(0.4, { width: 1280, height: 720 }) as any).colorLutPreset === 'bleachBypass');
+  assert.ok(PRO_STYLES.includes('epic' as any) && PRO_STYLES.includes('action' as any) && PRO_STYLES.includes('glitch' as any) && PRO_STYLES.includes('remaster' as any));
+});

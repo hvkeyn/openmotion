@@ -97,6 +97,7 @@ uniform float uScanlineStrength, uScanlineCount, uChromaBleed, uRetroJitter, uVi
 uniform float uHasMid, uFgScale, uRimIntensity;
 uniform vec2 uFgOffset;
 uniform vec3 uRimTint;
+uniform float uSharpenStrength, uClarity, uHalation, uAnamorphicStreak, uGlitchAmount, uRgbSplitDir, uZoomBlurStrength, uSpinBlurAngle, uLetterboxRatio, uColorLutPreset;
 uniform vec3 uWrapTint;
 uniform float uContrast, uSaturation, uVignette, uGrain, uTime;
 out vec4 outColor;
@@ -113,6 +114,11 @@ vec2 fgUv(vec2 uv) { return (uv - 0.5 - uFgOffset) / uFgScale + 0.5; }
 void main() {
   vec2 uv = gl_FragCoord.xy / uResolution;
   if (uRetroJitter > 0.0) uv += vec2(sin(uTime * 137.3) * uRetroJitter, cos(uTime * 91.7) * uRetroJitter * 0.6);
+  if (uGlitchAmount > 0.0) {
+    float gb = floor(uv.y * 28.0), gt = floor(uTime * 12.0);
+    float gshift = (hash(vec2(gb, gt)) - 0.5) * uGlitchAmount * 0.12 * step(0.45, hash(vec2(gb * 0.7, gt + 2.0)));
+    uv.x = clamp(uv.x + gshift, 0.0, 1.0);
+  }
   vec3 base = texture(uScene, uv).rgb;
   // Depth of field: 24 golden-angle samples on a disc; radius comes from the layer depth.
   if (uDofPx > 0.25) {
@@ -126,6 +132,17 @@ void main() {
     }
     base = acc / 24.0;
   }
+  if (uZoomBlurStrength > 0.0 || uSpinBlurAngle != 0.0) {
+    vec3 zb = vec3(0.0);
+    for (int i = 0; i < 8; i++) {
+      float f = float(i) / 7.0;
+      float k = 1.0 - f * uZoomBlurStrength * 0.14;
+      float a = radians(uSpinBlurAngle) * f;
+      vec2 q = uv - 0.5; q = mat2(cos(a), -sin(a), sin(a), cos(a)) * q * k;
+      zb += texture(uScene, q + 0.5).rgb;
+    }
+    base = mix(base, zb / 8.0, clamp(max(uZoomBlurStrength * 0.6, abs(uSpinBlurAngle) / 30.0), 0.0, 1.0));
+  }
   // Mid-ground layer: particles / light rays / transition flashes sit BEHIND the cut-out foreground
   // but IN FRONT of the (DOF-blurred) background, before bloom and grade.
   if (uHasMid > 0.5) {
@@ -133,6 +150,11 @@ void main() {
     base = mix(base, pow(max(m.rgb, 0.0), vec3(2.2)), clamp(m.a, 0.0, 1.0));
   }
   vec3 col = base + texture(uBloom, uv).rgb * uBloomIntensity;
+  if (uRgbSplitDir != 0.0) {
+    float ang = radians(uRgbSplitDir * 45.0); vec2 sd = vec2(cos(ang), sin(ang)) * (0.002 + uGlitchAmount * 0.008);
+    col.r = mix(col.r, texture(uScene, clamp(uv + sd, 0.0, 1.0)).r + texture(uBloom, uv).r * uBloomIntensity, 0.55);
+    col.b = mix(col.b, texture(uScene, clamp(uv - sd, 0.0, 1.0)).b + texture(uBloom, uv).b * uBloomIntensity, 0.55);
+  }
   // VHS chroma bleed is applied to the BACKGROUND composite only (before foreground is drawn), so shifted background chroma can never bleed through the cut-out FG.
   if (uChromaBleed > 0.00001) {
     vec3 shifted = texture(uScene, uv + vec2(uChromaBleed, 0.0)).rgb + texture(uBloom, uv).rgb * uBloomIntensity;
@@ -157,6 +179,22 @@ void main() {
     // Foreground stays pixel-sharp and opaque by its own alpha; nothing is added outside it.
     col = mix(col, litFg, fa);
   }
+  if (uHalation > 0.0) {
+    vec3 hsum = vec3(0.0);
+    for (int i = 0; i < 8; i++) { float ha = float(i) * 0.785398; vec3 hs = texture(uScene, uv + vec2(cos(ha), sin(ha)) * 0.009).rgb; hsum += vec3(max(dot(hs, vec3(0.2126, 0.7152, 0.0722)) - 0.62, 0.0)); }
+    col += hsum / 8.0 * vec3(1.0, 0.28, 0.10) * uHalation * 1.8;
+  }
+  if (uAnamorphicStreak > 0.0) {
+    vec3 ssum = vec3(0.0);
+    for (int i = 0; i < 12; i++) { float dx = (float(i) - 5.5) * 0.014; vec3 ss = texture(uScene, clamp(uv + vec2(dx, 0.0), 0.0, 1.0)).rgb; ssum += vec3(max(dot(ss, vec3(0.2126, 0.7152, 0.0722)) - 0.72, 0.0)); }
+    col += ssum / 12.0 * vec3(0.45, 0.72, 1.0) * uAnamorphicStreak * 2.6;
+  }
+  if (uSharpenStrength > 0.0 || uClarity > 0.0) {
+    vec2 px = 1.0 / uResolution; vec3 sc = texture(uScene, uv).rgb;
+    vec3 sn = texture(uScene, uv + vec2(px.x, 0.0)).rgb + texture(uScene, uv - vec2(px.x, 0.0)).rgb + texture(uScene, uv + vec2(0.0, px.y)).rgb + texture(uScene, uv - vec2(0.0, px.y)).rgb;
+    vec3 sw = texture(uScene, uv + vec2(0.012, 0.0)).rgb + texture(uScene, uv - vec2(0.012, 0.0)).rgb + texture(uScene, uv + vec2(0.0, 0.012)).rgb + texture(uScene, uv - vec2(0.0, 0.012)).rgb;
+    col += (sc - sn * 0.25) * uSharpenStrength * 1.4 + (sc - sw * 0.25) * uClarity * 1.1;
+  }
   // The S-curve 3x^2-2x^3 is only valid on [0,1]: HDR base + bloom can exceed 1, which would fold
   // high values negative (cyan sky turning red). Clamp the HDR composite before grading.
   col = clamp(col, 0.0, 1.0);
@@ -164,12 +202,25 @@ void main() {
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(luma), col, uSaturation);
   col = col * (1.0 - uBlackLift) + uBlackLift;
+  if (uColorLutPreset > 0.5) {
+    float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    if (uColorLutPreset < 1.5) { col *= vec3(1.07, 0.99, 0.94); col += vec3(-0.025, 0.02, 0.035) * (1.0 - smoothstep(0.0, 0.55, lum)); }
+    else if (uColorLutPreset < 2.5) { col = mix(vec3(lum), col, 0.62); col = col * 1.08 + 0.02; }
+    else if (uColorLutPreset < 3.5) { col *= vec3(1.10, 1.02, 0.86); col += vec3(0.03, 0.015, 0.0) * (1.0 - smoothstep(0.0, 0.6, lum)); }
+    else if (uColorLutPreset < 4.5) { col *= vec3(0.88, 0.98, 1.10); }
+    else { col = mix(vec3(lum), col, 1.22); }
+  }
   float vigMask = smoothstep(0.35, 0.85, length(uv - 0.5));
   col *= 1.0 - uVignette * vigMask;
   col *= mix(vec3(1.0), vec3(1.0, 0.8, 0.6), vigMask * clamp(uVignetteWarmth, 0.0, 1.0));
   float scan = 0.5 + 0.5 * sin((uv.y * uScanlineCount + uTime * 2.0) * 6.28318);
   col *= 1.0 - uScanlineStrength * scan;
   col += (hash(uv * uResolution + uTime * 311.0) - 0.5) * uGrain;
+  if (uLetterboxRatio > 0.0) {
+    float vis = (uResolution.x / uResolution.y) / uLetterboxRatio;
+    float bar = clamp((1.0 - vis) * 0.5, 0.0, 0.45);
+    if (uv.y < bar || uv.y > 1.0 - bar) col = vec3(0.0);
+  }
   col *= uExposure;
   outColor = vec4(pow(max(col, 0.0), vec3(1.0 / 2.2)), 1.0);
 }`;
@@ -289,7 +340,11 @@ export class ProCompositor {
       wrapSize = 0.02, wrapIntensity = 0.5, wrapTint = [1, 1, 1], wrapMode = 'screen', motionBlur = true, motionBlurSamples = 14,
       dofFocusDistance = 0, dofBlurRadius = 0, dofAperture = 0, dofBgDepth = 1, exposure = 1,
       scanlineStrength = 0, scanlineCount = 240, chromaBleed = 0, retroJitter = 0, vignetteWarmth = 0, blackLift = 0,
-      bgParallaxScale = 1, fgScale = 1, fgOffset = [0, 0], rimIntensity = 0, rimTint = [1, 0.92, 0.75] } = options;
+      bgParallaxScale = 1, fgScale = 1, fgOffset = [0, 0], rimIntensity = 0, rimTint = [1, 0.92, 0.75],
+      sharpenStrength = 0, clarity = 0, halation = 0, anamorphicStreak = 0, glitchAmount = 0, rgbSplitDir = 0,
+      zoomBlurStrength = 0, spinBlurAngle = 0, letterboxRatio = 0 } = options;
+    const LUT = { none: 0, tealOrange: 1, bleachBypass: 2, goldenHour: 3, coldSteel: 4, vibrantAnime: 5 };
+    const lutIndex = typeof options.colorLutPreset === 'string' ? (LUT[options.colorLutPreset] ?? 0) : Number(options.colorLutPreset ?? 0);
     // Z-depth to defocus: pro-math.depthOfFieldPx(depth, focus, aperture), clamped to blurRadius px.
     const dofPx = dofBlurRadius > 0 && dofAperture > 0
       ? Math.min(dofBlurRadius, depthOfFieldPx(dofBgDepth, dofFocusDistance, dofAperture)) : 0;
@@ -367,6 +422,10 @@ export class ProCompositor {
     gl.uniform1f(f.uScanlineStrength, scanlineStrength); gl.uniform1f(f.uScanlineCount, scanlineCount);
     gl.uniform1f(f.uChromaBleed, chromaBleed); gl.uniform1f(f.uRetroJitter, retroJitter);
     gl.uniform1f(f.uVignetteWarmth, vignetteWarmth); gl.uniform1f(f.uBlackLift, blackLift);
+    gl.uniform1f(f.uSharpenStrength, sharpenStrength); gl.uniform1f(f.uClarity, clarity); gl.uniform1f(f.uHalation, halation);
+    gl.uniform1f(f.uAnamorphicStreak, anamorphicStreak); gl.uniform1f(f.uGlitchAmount, glitchAmount); gl.uniform1f(f.uRgbSplitDir, rgbSplitDir);
+    gl.uniform1f(f.uZoomBlurStrength, zoomBlurStrength); gl.uniform1f(f.uSpinBlurAngle, spinBlurAngle);
+    gl.uniform1f(f.uLetterboxRatio, letterboxRatio); gl.uniform1f(f.uColorLutPreset, lutIndex);
     gl.uniform1f(f.uContrast, contrast); gl.uniform1f(f.uSaturation, saturation); gl.uniform1f(f.uVignette, vignette);
     gl.uniform1f(f.uGrain, grain); gl.uniform1f(f.uTime, time);
     this.draw('final');

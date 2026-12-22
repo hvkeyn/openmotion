@@ -123,3 +123,21 @@ The cloud OpenMotion MCP keeps the project-scoped phase-one tools; this local co
    iterations/overrides, matting provider.
 3. For follow-up notes call `openmotion_pro_patch_segment` on the exact time range, re-render only `changedClipIds`/`changedRange`
    and splice. Re-run QA on the patched segment before delivering the final MP4.
+
+### Expanded effect arsenal (22 presets, Stage 16)
+
+| group | presets |
+| --- | --- |
+| Beat / AMV | `hardImpact`, `bassDropShake`, `whipZoomIn`, `whipZoomOut`, `spinTransition`, `flashImpact` |
+| Glitch / Phonk | `cyberpunkChromatic`, `digitalGlitch`, `darkPhonk`, `crtDatamosh` |
+| Epic / Trailer | `epicTrailer` (2.39:1 + Teal & Orange), `godRaysGlow`, `dramaticSlowMo`, `anamorphicFlare` |
+| Flow / Aesthetic | `smoothFlow`, `softRomantic`, `parallax25D`, `goldenSunset`, `dreamyAnime`, `vhsRetro` |
+| Enhancement | `animeRemaster` (sharpen + clarity + deband-safe grain) |
+
+Styles: `default | cyberpunk | vhs | romantic | epic | action | glitch | remaster`. New shader controls in ProCompositor: `sharpenStrength`
+(adaptive unsharp), `clarity` (local micro-contrast), `halation`, `anamorphicStreak`, `glitchAmount` + `rgbSplitDir`, `zoomBlurStrength`
++ `spinBlurAngle`, `letterboxRatio`, `colorLutPreset` (`tealOrange | bleachBypass | goldenHour | coldSteel | vibrantAnime`).
+`pro-audio` cycles these pools: breakdown → smoothFlow/softRomantic/dreamyAnime/goldenSunset, buildup → neonAnime/cyberpunkChromatic/
+digitalGlitch/epicTrailer, steady → parallax25D/vhsRetro/dramaticSlowMo/animeRemaster; drop → hardImpact.
+Use `animeRemaster`/`dramaticSlowMo` for clean sharpening; `epicTrailer`/`godRaysGlow`/`anamorphicFlare` for trailer moments;
+`digitalGlitch`/`darkPhonk`/`crtDatamosh` for aggressive phonk beats; `goldenSunset`/`dreamyAnime` for lyrical scenes.

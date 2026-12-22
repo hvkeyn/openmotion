@@ -621,3 +621,22 @@ ffprobe montage-patched.mp4: h264 1280x720, aac, 4.500000 s, 7,329,140 bytes.
 Added dispatcher `tools/call` integration test: `McpToolDispatcher.dispatch('openmotion_pro_patch_segment', {...render:false})`
 → `rerender:'segment-only'`, plan revision 2 (10 tests in pro-montage.test.ts pass). Final checks: typecheck:cloud PASS,
 typecheck:studio PASS, npm run check PASS, npm run build:studio PASS (1m 7s).
+
+## Stage 16: expanded shader arsenal and 22-preset library
+
+- `pro-compositor.mjs` new render params/uniforms: `sharpenStrength` (unsharp high-pass), `clarity` (wide local micro-contrast),
+  `halation` (warm red-orange highlight halo), `anamorphicStreak` (12-tap horizontal bright streak), `glitchAmount` (hashed horizontal
+  block UV shifts, 28 rows), `rgbSplitDir` (directional R/B channel offset), `zoomBlurStrength` + `spinBlurAngle` (8-sample radial/spin
+  blur on the background), `letterboxRatio` (cinematic bars, e.g. 2.39), `colorLutPreset` (tealOrange, bleachBypass, goldenHour,
+  coldSteel, vibrantAnime; numeric or string). `applyPresetOverrides` gives every preset defaults for these fields (0 / 'none').
+- **22 presets** in `PRO_PRESETS`: 7 existing + 15 new — bassDropShake, whipZoomIn, whipZoomOut, spinTransition, flashImpact,
+  digitalGlitch, darkPhonk, crtDatamosh, epicTrailer, godRaysGlow, dramaticSlowMo, anamorphicFlare, goldenSunset, dreamyAnime,
+  animeRemaster. `hardImpact` gained sharpen 0.2 / clarity 0.15. New styles `epic → epicTrailer`, `action → bassDropShake`,
+  `glitch → digitalGlitch`, `remaster → animeRemaster`. `pro-audio` now cycles expanded pools per section (breakdown 4, buildup 4,
+  steady 4) and SKILL.md documents the arsenal.
+- Tests: `pro-presets.test.ts` extended to 22 presets / new fields / bloom≤0.8 / grain guard; pro-presets 7 pass, combined run with
+  pro-audio/QA/compositor 17 pass. `npm run typecheck:cloud` PASS, `npm run check` PASS.
+- **Not done / caveats**: `typecheck:studio` and `npm run build:studio` were not re-run after these .mjs/test/docs edits (no Studio
+  sources changed); new filters are single-pass approximations (sharpen/clarity/halation/streak sample `uScene` background, so their
+  neighbourhood part acts on background; foreground remains sharp as composited); `debandStrength` in animeRemaster is a declared
+  field only (grain 0.004 handles dithering). No fresh visual E2E after this palette expansion.

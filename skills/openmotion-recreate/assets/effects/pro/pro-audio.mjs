@@ -158,13 +158,14 @@ export function buildAudioTimeline(analysis) {
   const add = entry => timeline.push(entry);
   // Alternate the classic presets with the themed library (softRomantic / cyberpunkChromatic / vhsRetro).
   const alt = { breakdown: 0, buildup: 0, steady: 0 };
-  const pick = (kind, classic, themed) => (alt[kind]++ % 2 ? themed : classic);
+  const cycles = { breakdown: ['smoothFlow', 'softRomantic', 'dreamyAnime', 'goldenSunset'], buildup: ['neonAnime', 'cyberpunkChromatic', 'digitalGlitch', 'epicTrailer'], steady: ['parallax25D', 'vhsRetro', 'dramaticSlowMo', 'animeRemaster'] };
+  const pick = (kind) => { const c = cycles[kind]; return c[alt[kind]++ % c.length]; };
   for (const section of sections) {
     if (section.type === 'breakdown') {
-      add({ preset: pick('breakdown', 'smoothFlow', 'softRomantic'), start: section.start, end: section.end, peak: Number((section.start + (section.end - section.start) * 0.5).toFixed(3)), intensity: 0.6, triggerBand: 'low' });
+      add({ preset: pick('breakdown'), start: section.start, end: section.end, peak: Number((section.start + (section.end - section.start) * 0.5).toFixed(3)), intensity: 0.6, triggerBand: 'low' });
     } else if (section.type === 'buildup') {
       const pulses = onsets.high.filter(o => o.t >= section.start && o.t < section.end).map(o => o.t);
-      add({ preset: pick('buildup', 'neonAnime', 'cyberpunkChromatic'), start: section.start, end: section.end, peak: section.start, intensity: 0.8, triggerBand: 'high', pulses });
+      add({ preset: pick('buildup'), start: section.start, end: section.end, peak: section.start, intensity: 0.8, triggerBand: 'high', pulses });
     } else if (section.type === 'drop') {
       for (const onset of onsets.low) {
         if (onset.t < section.start || onset.t >= section.end || onset.strength < 0.35) continue;
@@ -173,7 +174,7 @@ export function buildAudioTimeline(analysis) {
           peak: onset.t, intensity: Number((onset.strength / maxLow).toFixed(2)), triggerBand: 'low' });
       }
     } else {
-      add({ preset: pick('steady', 'parallax25D', 'vhsRetro'), start: section.start, end: section.end, peak: section.start, intensity: 0.3, triggerBand: 'none' });
+      add({ preset: pick('steady'), start: section.start, end: section.end, peak: section.start, intensity: 0.3, triggerBand: 'none' });
     }
   }
   // fill gaps with a soft parallax layer

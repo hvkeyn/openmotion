@@ -9,6 +9,8 @@ const gradeBase = { contrast: 0.3, saturation: 1.06, vignette: 0.25, grain: 0.00
 /** Apply a heal override object without mutating the preset defaults. */
 export function applyPresetOverrides(options, o = {}) {
   const out = { ...options };
+  for (const k of ['sharpenStrength', 'clarity', 'halation', 'anamorphicStreak', 'glitchAmount', 'rgbSplitDir', 'zoomBlurStrength', 'spinBlurAngle', 'letterboxRatio']) if (out[k] === undefined) out[k] = 0;
+  if (out.colorLutPreset === undefined) out.colorLutPreset = 'none';
   if (o.bloomIntensityMul !== undefined) out.bloomIntensity = (out.bloomIntensity ?? 0.5) * o.bloomIntensityMul;
   if (o.bloomThresholdAdd !== undefined) out.bloomThreshold = Math.min(0.95, Math.max(0.05, (out.bloomThreshold ?? 0.55) + o.bloomThresholdAdd));
   if (o.bloomKneeMul !== undefined) out.bloomKnee = (out.bloomKnee ?? 0.2) * o.bloomKneeMul;
@@ -22,6 +24,8 @@ export function applyPresetOverrides(options, o = {}) {
   if (o.saturationMul !== undefined) out.saturation = (out.saturation ?? 1.05) * o.saturationMul;
   if (o.vignetteMul !== undefined) out.vignette = (out.vignette ?? 0.25) * o.vignetteMul;
   if (o.exposureMul !== undefined) out.exposure = (out.exposure ?? 1) * o.exposureMul;
+  for (const [k, f] of [['sharpenStrength', 'sharpenMul'], ['clarity', 'clarityMul'], ['halation', 'halationMul'], ['anamorphicStreak', 'anamorphicMul']]) if (o[f] !== undefined) out[k] = (out[k] ?? 0) * o[f];
+  if (o.sharpenAdd !== undefined) out.sharpenStrength = (out.sharpenStrength ?? 0) + o.sharpenAdd;
   return out;
 }
 
@@ -41,7 +45,7 @@ export const PRO_PRESETS = {
         chroma: 0.012 * pulse, distort: -0.12 * pulse,
         bloomThreshold: 0.64, bloomKnee: 0.16, bloomRadius: 1, bloomIntensity: 0.18 + 0.42 * pulse,
         ...gradeBase, contrast: 0.36, saturation: 1.08, vignette: 0.28,
-        ...wrapBase, wrapIntensity: 0.45,
+        ...wrapBase, wrapIntensity: 0.45, sharpenStrength: 0.2, clarity: 0.15,
       }, overrides);
     },
   },
@@ -138,10 +142,130 @@ export const PRO_PRESETS = {
       }, overrides);
     },
   },
+  bassDropShake: {
+    id: 'bassDropShake', title: 'Bass Drop Shake',
+    description: "Heavy decaying shake with snap zoom, zoom blur and anamorphic streak.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1 + 0.12 * Math.sin(Math.PI * p), rotate: -0.6 * Math.sin(Math.PI * p), shakeX: 0.008 * Math.sin(p * 60), shakeY: 0.004 * Math.cos(p * 47), chroma: 0.006, distort: -0.06, bloomThreshold: 0.68, bloomKnee: 0.2, bloomRadius: 1.1, bloomIntensity: 0.45, contrast: 0.42, saturation: 1.1, vignette: 0.3, grain: 0.01, wrapIntensity: 0.45, wrapSize: 0.022, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen', zoomBlurStrength: 0.8, anamorphicStreak: 0.45, sharpenStrength: 0.25, clarity: 0.2 }, overrides);
+    },
+  },
+  whipZoomIn: {
+    id: 'whipZoomIn', title: 'Whip Zoom In',
+    description: "Snap-accelerated push-in with radial zoom blur.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1 + 1.1 * EASES.snap(Math.min(1, p / 0.55)), rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.008, distort: -0.05, bloomThreshold: 0.7, bloomKnee: 0.2, bloomRadius: 1, bloomIntensity: 0.28, contrast: 0.32, saturation: 1.06, vignette: 0.22, grain: 0.008, wrapIntensity: 0.4, wrapSize: 0.02, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen', zoomBlurStrength: 0.9, sharpenStrength: 0.2, clarity: 0.15 }, overrides);
+    },
+  },
+  whipZoomOut: {
+    id: 'whipZoomOut', title: 'Whip Zoom Out',
+    description: "Snap-accelerated pull-back with radial zoom blur.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 2.1 - 1.1 * EASES.snap(Math.min(1, p / 0.55)), rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.008, distort: -0.05, bloomThreshold: 0.7, bloomKnee: 0.2, bloomRadius: 1, bloomIntensity: 0.28, contrast: 0.32, saturation: 1.06, vignette: 0.22, grain: 0.008, wrapIntensity: 0.4, wrapSize: 0.02, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen', zoomBlurStrength: 0.9, sharpenStrength: 0.2, clarity: 0.15 }, overrides);
+    },
+  },
+  spinTransition: {
+    id: 'spinTransition', title: 'Spin Transition',
+    description: "Sharp camera spin with spin blur and chromatic aberration.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1.06, rotate: 28 * EASES.snap(Math.min(1, p / 0.6)), shakeX: 0, shakeY: 0, chroma: 0.01, distort: -0.03, bloomThreshold: 0.68, bloomKnee: 0.2, bloomRadius: 1, bloomIntensity: 0.3, contrast: 0.34, saturation: 1.06, vignette: 0.22, grain: 0.008, wrapIntensity: 0.45, wrapSize: 0.02, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen', spinBlurAngle: 14, sharpenStrength: 0.2, clarity: 0.15 }, overrides);
+    },
+  },
+  flashImpact: {
+    id: 'flashImpact', title: 'Flash Impact',
+    description: "Short exposure flash with halation for snare/clap hits.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1 + 0.04 * Math.sin(Math.PI * p), rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.003, distort: 0, bloomThreshold: 0.62, bloomKnee: 0.2, bloomRadius: 1, bloomIntensity: 0.35, contrast: 0.3, saturation: 1.05, vignette: 0.2, grain: 0.008, wrapIntensity: 0.5, wrapSize: 0.02, wrapTint: [1, 0.9, 0.75], wrapMode: 'screen', exposure: 1 + 2.4 * Math.exp(-p * 9), halation: 0.7, bloomIntensity: 0.2 }, overrides);
+    },
+  },
+  digitalGlitch: {
+    id: 'digitalGlitch', title: 'Digital Glitch',
+    description: "Torn horizontal block UV shifts, RGB split and contrast pulses.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.006, distort: 0, bloomThreshold: 0.66, bloomKnee: 0.2, bloomRadius: 1, bloomIntensity: 0.28, contrast: 0.45, saturation: 1.1, vignette: 0.22, grain: 0.01, wrapIntensity: 0.4, wrapSize: 0.02, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen', glitchAmount: 0.98, rgbSplitDir: 45, sharpenStrength: 0.2, clarity: 0.15 }, overrides);
+    },
+  },
+  darkPhonk: {
+    id: 'darkPhonk', title: 'Dark Phonk',
+    description: "High contrast bleach bypass grade, hard clarity and red-accented darkness.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1 + 0.03 * Math.sin(Math.PI * p), rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.004, distort: 0, bloomThreshold: 0.7, bloomKnee: 0.2, bloomRadius: 1, bloomIntensity: 0.22, contrast: 0.62, saturation: 0.82, vignette: 0.38, grain: 0.012, wrapIntensity: 0.35, wrapSize: 0.02, wrapTint: [1, 0.55, 0.45], wrapMode: 'screen', colorLutPreset: 'bleachBypass', clarity: 0.55, sharpenStrength: 0.35 }, overrides);
+    },
+  },
+  crtDatamosh: {
+    id: 'crtDatamosh', title: 'CRT Datamosh',
+    description: "Scanline distortion, channel shift and pixel noise.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1.01, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.004, distort: 0, bloomThreshold: 0.68, bloomKnee: 0.2, bloomRadius: 1, bloomIntensity: 0.22, contrast: 0.45, saturation: 1.12, vignette: 0.3, grain: 0.03, wrapIntensity: 0.35, wrapSize: 0.02, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen', glitchAmount: 0.55, rgbSplitDir: 60, chromaBleed: 0.004, scanlineStrength: 0.25 }, overrides);
+    },
+  },
+  epicTrailer: {
+    id: 'epicTrailer', title: 'Epic Trailer',
+    description: "2.39:1 letterbox, teal & orange LUT, slow push with anamorphic streak and clarity.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1 + 0.14 * EASES.expoOut(p), rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0, bloomThreshold: 0.68, bloomKnee: 0.22, bloomRadius: 1.1, bloomIntensity: 0.3, contrast: 0.35, saturation: 1.05, vignette: 0.28, grain: 0.008, wrapIntensity: 0.45, wrapSize: 0.022, wrapTint: [1, 0.85, 0.62], wrapMode: 'screen', letterboxRatio: 2.39, colorLutPreset: 'tealOrange', anamorphicStreak: 0.35, clarity: 0.4, sharpenStrength: 0.25 }, overrides);
+    },
+  },
+  godRaysGlow: {
+    id: 'godRaysGlow', title: 'God Rays Glow',
+    description: "Strong top rim light, wide golden bloom and halation.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1.02, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0, bloomThreshold: 0.52, bloomKnee: 0.3, bloomRadius: 1.5, bloomIntensity: 0.6, contrast: 0.3, saturation: 1.06, vignette: 0.22, grain: 0.008, wrapIntensity: 0.6, wrapSize: 0.03, wrapTint: [1, 0.86, 0.62], wrapMode: 'screen', halation: 0.55, rimIntensity: 0.65, rimTint: [1, 0.86, 0.62] }, overrides);
+    },
+  },
+  dramaticSlowMo: {
+    id: 'dramaticSlowMo', title: 'Dramatic Slow-Mo',
+    description: "Atmospheric slow-mo look with sharp detail, deep shadows and cinematic grain.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1 + 0.1 * EASES.expoOut(p), rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0, bloomThreshold: 0.72, bloomKnee: 0.2, bloomRadius: 1, bloomIntensity: 0.22, contrast: 0.32, saturation: 0.95, vignette: 0.3, grain: 0.018, wrapIntensity: 0.4, wrapSize: 0.02, wrapTint: [1, 0.92, 0.8], wrapMode: 'screen', sharpenStrength: 0.35, clarity: 0.35 }, overrides);
+    },
+  },
+  anamorphicFlare: {
+    id: 'anamorphicFlare', title: 'Anamorphic Flare',
+    description: "Anamorphic horizontal flares from swords, eyes and magic highlights.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1.01, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.004, distort: 0, bloomThreshold: 0.58, bloomKnee: 0.2, bloomRadius: 1.2, bloomIntensity: 0.45, contrast: 0.3, saturation: 1.06, vignette: 0.22, grain: 0.008, wrapIntensity: 0.45, wrapSize: 0.022, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen', anamorphicStreak: 0.85, halation: 0.3 }, overrides);
+    },
+  },
+  goldenSunset: {
+    id: 'goldenSunset', title: 'Golden Sunset',
+    description: "Warm golden-hour grade with halation, soft bokeh DOF and golden Light Wrap.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1 + 0.04 * EASES.expoOut(p), rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0, bloomThreshold: 0.66, bloomKnee: 0.3, bloomRadius: 1.6, bloomIntensity: 0.3, contrast: 0.24, saturation: 1.05, vignette: 0.22, grain: 0.008, wrapIntensity: 0.6, wrapSize: 0.03, wrapTint: [1, 0.85, 0.62], wrapMode: 'softlight', colorLutPreset: 'goldenHour', halation: 0.25, dofFocusDistance: 0.3, dofBlurRadius: 14, dofAperture: 10, dofBgDepth: 1 }, overrides);
+    },
+  },
+  dreamyAnime: {
+    id: 'dreamyAnime', title: 'Dreamy Anime',
+    description: "Airy glow around contours, sharpened eyes/hair, soft pastel contrast.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1 + 0.03 * EASES.expoOut(p), rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0, bloomThreshold: 0.55, bloomKnee: 0.3, bloomRadius: 1.8, bloomIntensity: 0.42, contrast: 0.16, saturation: 1.08, vignette: 0.18, grain: 0.008, wrapIntensity: 0.7, wrapSize: 0.03, wrapTint: [1, 0.86, 0.95], wrapMode: 'softlight', sharpenStrength: 0.2, clarity: 0.15, rimIntensity: 0.25, rimTint: [1, 0.9, 1] }, overrides);
+    },
+  },
+  animeRemaster: {
+    id: 'animeRemaster', title: 'Anime Remaster',
+    description: "Clean enhancement: adaptive sharpen for line art, clarity, deband-safe light grain and rich but natural colour.",
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0, bloomThreshold: 0.82, bloomKnee: 0.12, bloomRadius: 1, bloomIntensity: 0.1, contrast: 0.18, saturation: 1.06, vignette: 0.05, grain: 0.004, wrapIntensity: 0.15, wrapSize: 0.015, wrapTint: [1, 1, 1], wrapMode: 'screen', sharpenStrength: 0.6, clarity: 0.4, debandStrength: 0.4 }, overrides);
+    },
+  },
 };
 
-export const PRO_STYLES = ['default', 'cyberpunk', 'vhs', 'romantic'];
-const STYLE_PRESET = { cyberpunk: 'cyberpunkChromatic', vhs: 'vhsRetro', romantic: 'softRomantic' };
+export const PRO_STYLES = ['default', 'cyberpunk', 'vhs', 'romantic', 'epic', 'action', 'glitch', 'remaster'];
+const STYLE_PRESET = { cyberpunk: 'cyberpunkChromatic', vhs: 'vhsRetro', romantic: 'softRomantic', epic: 'epicTrailer', action: 'bassDropShake', glitch: 'digitalGlitch', remaster: 'animeRemaster' };
 
 /** Apply a style flag: maps every timeline entry to that theme preset (default = unchanged). */
 export function applyStyleToTimeline(timeline, style = 'default') {
