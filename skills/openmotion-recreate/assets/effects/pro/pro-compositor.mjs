@@ -1,4 +1,4 @@
-﻿/** OpenMotion ProCompositor (WebGL2).
+/** OpenMotion ProCompositor (WebGL2).
  * Pipeline: scene (transition/camera/chroma/distortion + multi-sample motion blur) -> linear HDR
  * scene target -> dual-Kawase bloom (4 downsample 5-tap, 4 upsample 9-tap tent, threshold+knee)
  * -> final pass: light wrap for an RGBA foreground layer, S-curve, saturation, vignette, grain.
@@ -111,6 +111,27 @@ vec3 softLight(vec3 a, vec3 b) {
 vec3 rgb2yiq(vec3 c) { return vec3(dot(c, vec3(0.299, 0.587, 0.114)), dot(c, vec3(0.596, -0.274, -0.322)), dot(c, vec3(0.211, -0.523, 0.312))); }
 vec3 yiq2rgb(vec3 c) { return vec3(c.x + 0.956 * c.y + 0.621 * c.z, c.x - 0.272 * c.y - 0.647 * c.z, c.x - 1.106 * c.y + 1.703 * c.z); }
 vec2 fgUv(vec2 uv) { return (uv - 0.5 - uFgOffset) / uFgScale + 0.5; }
+// Neighbourhoods for the final-composite filters. These sample the same
+// background + bloom + foreground (with Light Wrap/Rim strictly on the alpha
+// edge band) that main() composes, so sharpen/clarity/halation/streak also see
+// the cut-out character instead of only uScene. Keep these helpers free of
+// whole-frame operations that cannot be evaluated at arbitrary output pixels.
+vec3 compositeAt(vec2 uv) {
+  vec3 bg = texture(uScene, uv).rgb + texture(uBloom, uv).rgb * uBloomIntensity;
+  if (uHasFg > 0.5) {
+    vec4 f = texture(uFg, fgUv(uv)); float fa = clamp(f.a, 0.0, 1.0);
+    vec3 fg = pow(max(f.rgb, 0.0), vec3(2.2));
+    vec4 narrow = texture(uWrapNarrow, uv), wide = texture(uWrapWide, uv);
+    vec4 blurred = mix(narrow, wide, uWrapMix);
+    float eroded = smoothstep(0.55, 0.92, blurred.a);
+    float edgeBand = fa * (1.0 - eroded);
+    vec3 wrapLight = blurred.rgb * uWrapTint * uWrapIntensity * edgeBand;
+    vec3 litFg = uWrapMode < 0.5 ? screenBlend(fg, wrapLight) : softLight(fg, wrapLight);
+    litFg = screenBlend(litFg, uRimTint * uRimIntensity * edgeBand);
+    bg = mix(bg, litFg, fa);
+  }
+  return bg;
+}
 void main() {
   vec2 uv = gl_FragCoord.xy / uResolution;
   if (uRetroJitter > 0.0) uv += vec2(sin(uTime * 137.3) * uRetroJitter, cos(uTime * 91.7) * uRetroJitter * 0.6);
@@ -179,21 +200,25 @@ void main() {
     // Foreground stays pixel-sharp and opaque by its own alpha; nothing is added outside it.
     col = mix(col, litFg, fa);
   }
+  // These filters belong AFTER the FG composite: they now sample compositeAt()
+  // (bg + fg) rather than uScene, so LUT/sharpen/clarity/flare enhance the
+  // whole scene including the cut-out character. Light Wrap and Rim above
+  // remain confined to the alpha edge band and never leak into these samples.
+  if (uSharpenStrength > 0.0 || uClarity > 0.0) {
+    vec2 px = 1.0 / uResolution; vec3 sc = col;
+    vec3 sn = compositeAt(uv + vec2(px.x, 0.0)) + compositeAt(uv - vec2(px.x, 0.0)) + compositeAt(uv + vec2(0.0, px.y)) + compositeAt(uv - vec2(0.0, px.y));
+    vec3 sw = compositeAt(uv + vec2(0.012, 0.0)) + compositeAt(uv - vec2(0.012, 0.0)) + compositeAt(uv + vec2(0.0, 0.012)) + compositeAt(uv - vec2(0.0, 0.012));
+    col += (sc - sn * 0.25) * uSharpenStrength * 1.4 + (sc - sw * 0.25) * uClarity * 1.1;
+  }
   if (uHalation > 0.0) {
     vec3 hsum = vec3(0.0);
-    for (int i = 0; i < 8; i++) { float ha = float(i) * 0.785398; vec3 hs = texture(uScene, uv + vec2(cos(ha), sin(ha)) * 0.009).rgb; hsum += vec3(max(dot(hs, vec3(0.2126, 0.7152, 0.0722)) - 0.62, 0.0)); }
+    for (int i = 0; i < 8; i++) { float ha = float(i) * 0.785398; vec3 hs = compositeAt(uv + vec2(cos(ha), sin(ha)) * 0.009); hsum += vec3(max(dot(hs, vec3(0.2126, 0.7152, 0.0722)) - 0.62, 0.0)); }
     col += hsum / 8.0 * vec3(1.0, 0.28, 0.10) * uHalation * 1.8;
   }
   if (uAnamorphicStreak > 0.0) {
     vec3 ssum = vec3(0.0);
-    for (int i = 0; i < 12; i++) { float dx = (float(i) - 5.5) * 0.014; vec3 ss = texture(uScene, clamp(uv + vec2(dx, 0.0), 0.0, 1.0)).rgb; ssum += vec3(max(dot(ss, vec3(0.2126, 0.7152, 0.0722)) - 0.72, 0.0)); }
+    for (int i = 0; i < 12; i++) { float dx = (float(i) - 5.5) * 0.014; vec3 ss = compositeAt(clamp(uv + vec2(dx, 0.0), 0.0, 1.0)); ssum += vec3(max(dot(ss, vec3(0.2126, 0.7152, 0.0722)) - 0.72, 0.0)); }
     col += ssum / 12.0 * vec3(0.45, 0.72, 1.0) * uAnamorphicStreak * 2.6;
-  }
-  if (uSharpenStrength > 0.0 || uClarity > 0.0) {
-    vec2 px = 1.0 / uResolution; vec3 sc = texture(uScene, uv).rgb;
-    vec3 sn = texture(uScene, uv + vec2(px.x, 0.0)).rgb + texture(uScene, uv - vec2(px.x, 0.0)).rgb + texture(uScene, uv + vec2(0.0, px.y)).rgb + texture(uScene, uv - vec2(0.0, px.y)).rgb;
-    vec3 sw = texture(uScene, uv + vec2(0.012, 0.0)).rgb + texture(uScene, uv - vec2(0.012, 0.0)).rgb + texture(uScene, uv + vec2(0.0, 0.012)).rgb + texture(uScene, uv - vec2(0.0, 0.012)).rgb;
-    col += (sc - sn * 0.25) * uSharpenStrength * 1.4 + (sc - sw * 0.25) * uClarity * 1.1;
   }
   // The S-curve 3x^2-2x^3 is only valid on [0,1]: HDR base + bloom can exceed 1, which would fold
   // high values negative (cyan sky turning red). Clamp the HDR composite before grading.
@@ -202,6 +227,7 @@ void main() {
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(luma), col, uSaturation);
   col = col * (1.0 - uBlackLift) + uBlackLift;
+  // Applied to the already-composited bg+fg color (not to uScene).
   if (uColorLutPreset > 0.5) {
     float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
     if (uColorLutPreset < 1.5) { col *= vec3(1.07, 0.99, 0.94); col += vec3(-0.025, 0.02, 0.035) * (1.0 - smoothstep(0.0, 0.55, lum)); }
@@ -433,4 +459,3 @@ export class ProCompositor {
   }
   setProgram(name) { this.gl.useProgram(this.programs[name]); }
 }
-

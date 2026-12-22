@@ -1,11 +1,12 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PRO_RUN_SCHEMA, parseProArgs, buildRunConfig, buildDefaultTimeline, resolveRenderTempDir } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
+import { PRO_RUN_SCHEMA, parseProArgs, buildRunConfig, buildDefaultTimeline, resolveRenderTempDir, getMaskConfidence, buildSceneHtml, finalMuxTarget } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
+import { PRO_PRESETS, applyDofGate, DOF_PRESET_NAMES } from '../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs';
 import { normalizeProMode, DEFAULT_PRO_MODE, summarizeProRunManifest } from '../../shared/pro-mode.ts';
 import { buildEditPlan } from '../../skills/openmotion-recreate/scripts/reference_combine.mjs';
 
@@ -29,6 +30,8 @@ test('argument parser + run config: flags, defaults, paths and work-dir', () => 
   assert.equal(defaults.matting, 'auto');
   assert.equal(defaults.maxHeal, 3);
   assert.ok(defaults.workDir.endsWith('b.work'));
+  assert.equal(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--no-dedupe']).noDedupe, true);
+  assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--no-dedupe'])).noDedupe, true);
   assert.throws(() => parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--matting', 'magic']));
   assert.throws(() => buildRunConfig(parseProArgs(['--video', 'a.mp4'])));
 });
@@ -105,3 +108,40 @@ test('resolveRenderTempDir redirects TEMP into the work dir only when the system
   } finally { rmSync(workDir, { recursive: true, force: true }); }
 });
 
+test('Stage 17 DOF gate: never forced; only explicit DOF presets with a trusted matte opt in', () => {
+  assert.deepEqual([...DOF_PRESET_NAMES].sort(), ['dreamyAnime', 'goldenSunset', 'parallax25D', 'softRomantic']);
+  const trusted = { hasMatting: true, alphaMean: 0.2, boundaryConfidence: 0.25 };
+  for (const preset of ['parallax25D', 'softRomantic', 'goldenSunset', 'dreamyAnime']) {
+    const raw: any = (PRO_PRESETS as any)[preset].evaluate(0.5, { width: 1920, height: 1080 });
+    assert.ok(raw.dofBlurRadius > 0 && raw.dofAperture > 0, preset + ' explicitly defines DOF');
+    const allowed: any = applyDofGate(preset, raw, trusted);
+    assert.ok(allowed.dofBlurRadius > 0 && allowed.dofAperture > 0, preset + ' keeps its explicit DOF with trusted matte');
+    assert.equal(applyDofGate(preset, raw, { ...trusted, alphaMean: 0.55 }).dofBlurRadius, 0, 'alphaMean must be strictly < 0.55');
+    assert.equal(applyDofGate(preset, raw, { ...trusted, boundaryConfidence: 0.05 }).dofBlurRadius, 0, 'soft boundary disables DOF');
+    assert.equal(applyDofGate(preset, raw, { ...trusted, hasMatting: false }).dofBlurRadius, 0, 'no matting -> no DOF');
+  }
+  for (const preset of ['animeRemaster', 'hardImpact', 'epicTrailer', 'smoothFlow', 'neonAnime']) {
+    const raw: any = (PRO_PRESETS as any)[preset].evaluate(0.5, { width: 1920, height: 1080 });
+    const gated: any = applyDofGate(preset, { ...raw, dofBlurRadius: 10, dofAperture: 10 }, trusted);
+    assert.equal(gated.dofBlurRadius, 0, preset + ' must never receive DOF');
+    assert.equal(gated.dofAperture, 0);
+  }
+  assert.equal(getMaskConfidence({ alphaMean: 0.12, boundaryConfidence: 0.2 }).clear, true);
+  assert.equal(getMaskConfidence({ alphaMean: 0.12 }).clear, false, 'missing boundary confidence fails closed');
+  const html = buildSceneHtml({ timeline: buildDefaultTimeline(2).timeline, overrides: {}, fps: 30, frames: 60, width: 1280, height: 720,
+    duration: 2, hasMatting: true, maskConfidence: getMaskConfidence({ alphaMean: 0.12, boundaryConfidence: 0.05 }) });
+  assert.ok(html.includes('applyDofGate'));
+  assert.ok(!html.includes('Math.max(o.dofBlurRadius ?? 0, 10)'), 'forced DOF fallback is removed');
+  assert.ok(html.includes('"boundaryConfidence":0.05'));
+});
+
+test('Stage 17 output paths with spaces/Unicode use a whitespace-free alias in the same directory', () => {
+  const plain = finalMuxTarget('H:/renders/out.mp4');
+  assert.equal(plain.alias, null);
+  assert.equal(plain.muxOut, path.resolve('H:/renders/out.mp4'));
+  const fancy = finalMuxTarget('H:/renders/Godfall Protocol — финал (V18).mp4');
+  assert.ok(fancy.alias !== null);
+  assert.equal(path.dirname(fancy.muxOut), path.dirname(fancy.out));
+  assert.ok(!/[\s"&()^!,;=]/.test(path.basename(fancy.muxOut)));
+  assert.ok(fancy.muxOut.endsWith('.mp4'));
+});

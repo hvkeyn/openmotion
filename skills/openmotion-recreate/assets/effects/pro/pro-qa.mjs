@@ -14,14 +14,38 @@ export const DEFAULT_THRESHOLDS = {
   edgeContrast: 0.32, edgeColor: 0.45, edgeBandPx: 4,
   borderDarkShare: 0.02, borderRatioMin: 0.45, borderPx: 2,
   rangeMin: 0.25, p90Min: 0.22, p10Max: 0.86,
+  sharpnessDrop: 0.35, sharpnessRefMin: 0.0005,
+  // Presets whose look intentionally uses DOF / zoom / spin optical blur.
+  sharpnessExemptPresets: ['parallax25D', 'softRomantic', 'goldenSunset', 'dreamyAnime', 'bassDropShake', 'whipZoomIn', 'whipZoomOut', 'spinTransition'],
 };
 
 const lumaOf = (r, g, b) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
 
 function quantile(sorted, q) { return sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor((sorted.length - 1) * q)))]; }
 
+/** 4-neighbour Laplacian variance of a 0..1 luma plane (higher = crisper). */
+export function laplacianVarianceFromLuma(luma, width, height) {
+  if (width < 3 || height < 3) return 0;
+  let sum = 0, sumSq = 0, count = 0;
+  for (let y = 1; y < height - 1; y++) for (let x = 1; x < width - 1; x++) {
+    const i = y * width + x;
+    const lap = 4 * luma[i] - luma[i - 1] - luma[i + 1] - luma[i - width] - luma[i + width];
+    sum += lap; sumSq += lap * lap; count++;
+  }
+  if (!count) return 0;
+  const mean = sum / count;
+  return Math.max(0, sumSq / count - mean * mean);
+}
+
+/** Laplacian variance of an RGBA frame, luma from Rec.709 (same weights as the luma checks). */
+export function laplacianVariance(rgba, { width, height }) {
+  const luma = new Float32Array(width * height);
+  for (let i = 0, p = 0; i < luma.length; i++, p += 4) luma[i] = lumaOf(rgba[p], rgba[p + 1], rgba[p + 2]);
+  return laplacianVarianceFromLuma(luma, width, height);
+}
+
 /** One RGBA frame (Uint8Array/Uint8ClampedArray of w*h*4) and optional alpha mask (w*h bytes, 0..255). */
-export function analyzeFrame(rgba, { width, height, mask = null, preset = null, peak = false, thresholds = {} } = {}) {
+export function analyzeFrame(rgba, { width, height, mask = null, preset = null, peak = false, thresholds = {}, referenceRgba = null, referenceSharpness = null } = {}) {
   const t = { ...DEFAULT_THRESHOLDS, ...thresholds };
   const n = width * height;
   const luma = new Float32Array(n);
@@ -34,6 +58,14 @@ export function analyzeFrame(rgba, { width, height, mask = null, preset = null, 
   }
   const sortedLuma = Float32Array.from(luma).sort();
   const p10 = quantile(sortedLuma, 0.10), p90 = quantile(sortedLuma, 0.90), median = quantile(sortedLuma, 0.5);
+  const sharpness = laplacianVarianceFromLuma(luma, width, height);
+  let refSharpness = null;
+  if (referenceRgba && referenceRgba.length === rgba.length) {
+    const refLuma = new Float32Array(n);
+    for (let i = 0, p = 0; i < n; i++, p += 4) refLuma[i] = lumaOf(referenceRgba[p], referenceRgba[p + 1], referenceRgba[p + 2]);
+    refSharpness = laplacianVarianceFromLuma(refLuma, width, height);
+  } else if (Number.isFinite(Number(referenceSharpness))) refSharpness = Number(referenceSharpness);
+  const sharpnessRatio = refSharpness !== null && refSharpness >= t.sharpnessRefMin ? sharpness / Math.max(1e-9, refSharpness) : null;
   const x0 = t.borderPx, y0 = t.borderPx;
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const i = y * width + x;
@@ -94,11 +126,19 @@ export function analyzeFrame(rgba, { width, height, mask = null, preset = null, 
   if (p90 < t.p90Min) issues.push({ code: 'DARK_FRAME', severity: 'WARN', value: Number(p90.toFixed(3)), message: `p90 luma ${p90.toFixed(2)} is very dark`,
     recommendation: 'raise exposure / lower vignette' });
   if (p10 > t.p10Max) issues.push({ code: 'WASHED_OUT', severity: 'WARN', value: Number(p10.toFixed(3)), message: `p10 luma ${p10.toFixed(2)} is white` });
+  const sharpnessExempt = Array.isArray(t.sharpnessExemptPresets) && t.sharpnessExemptPresets.includes(preset);
+  if (sharpnessRatio !== null && !sharpnessExempt && sharpnessRatio < 1 - t.sharpnessDrop) issues.push({ code: 'SHARPNESS_DROP', severity: 'WARN',
+    value: { ratio: Number(sharpnessRatio.toFixed(4)), sharpness: Number(sharpness.toFixed(6)), reference: Number(refSharpness.toFixed(6)) },
+    limit: Number((1 - t.sharpnessDrop).toFixed(3)),
+    message: `Laplacian sharpness dropped ${((1 - sharpnessRatio) * 100).toFixed(1)}% vs source (${sharpness.toFixed(5)} vs ${refSharpness.toFixed(5)})`,
+    recommendation: 'set dofBlurRadius=0 and raise sharpenStrength (pro-healer does this automatically)' });
 
   return { preset, peak, status: issues.length ? 'WARN' : 'PASS',
     metrics: { clipShare: Number(clipShare.toFixed(4)), borderDarkShare: Number(borderDarkShare.toFixed(4)), innerDarkShare: Number(innerDarkShare.toFixed(4)), borderMean: Number(borderMean.toFixed(3)),
       innerMean: Number(innerMean.toFixed(3)), borderRatio: Number(borderRatio.toFixed(3)), p10: Number(p10.toFixed(3)), p50: Number(median.toFixed(3)),
-      p90: Number(p90.toFixed(3)), dynamicRange: Number((p90 - p10).toFixed(3)), ...(edge ? { edge } : {}) },
+      p90: Number(p90.toFixed(3)), dynamicRange: Number((p90 - p10).toFixed(3)), sharpness: Number(sharpness.toFixed(6)),
+      ...(refSharpness !== null ? { referenceSharpness: Number(refSharpness.toFixed(6)) } : {}),
+      ...(sharpnessRatio !== null ? { sharpnessRatio: Number(sharpnessRatio.toFixed(4)) } : {}), ...(edge ? { edge } : {}) },
     issues };
 }
 
@@ -114,20 +154,22 @@ export async function auditFrames(framesDir, presetTimeline = [], options = {}) 
     const rgba = new Uint8Array(await readFile(path.join(framesDir, frame.file)));
     // A video's alpha mask moves: index.frames[].mask selects a per-frame mask file when needed.
     const frameMask = frame.mask ? new Uint8Array(await readFile(path.join(framesDir, frame.mask))) : mask;
+    const referenceRgba = frame.referenceFile ? new Uint8Array(await readFile(path.join(framesDir, frame.referenceFile))) : null;
     const slot = presetTimeline.find(item => (frame.t ?? 0) >= item.start && (frame.t ?? 0) < item.end);
     const preset = frame.preset ?? slot?.preset ?? null, peak = frame.peak ?? slot?.peak ?? false;
-    frames.push({ file: frame.file, t: frame.t ?? null, ...analyzeFrame(rgba, { width, height, mask: frameMask, preset, peak, thresholds: options.thresholds }), 
+    frames.push({ file: frame.file, t: frame.t ?? null, ...analyzeFrame(rgba, { width, height, mask: frameMask, preset, peak, thresholds: options.thresholds, referenceRgba }),
       thresholds: options.thresholds ?? {} });
   }
   const byPreset = {};
   for (const frame of frames) {
     if (!frame.preset) continue;
-    const bucket = byPreset[frame.preset] ??= { status: 'PASS', frames: 0, warnFrames: 0, codes: [], clipShareMax: 0, edgeContrastMax: 0, dynamicRangeMin: 1 };
+    const bucket = byPreset[frame.preset] ??= { status: 'PASS', frames: 0, warnFrames: 0, codes: [], clipShareMax: 0, edgeContrastMax: 0, dynamicRangeMin: 1, sharpnessRatioMin: null };
     bucket.frames++; if (frame.status === 'WARN') bucket.warnFrames++;
     for (const issue of frame.issues) if (!bucket.codes.includes(issue.code)) bucket.codes.push(issue.code);
     bucket.clipShareMax = Math.max(bucket.clipShareMax, frame.metrics.clipShare);
     if (frame.metrics.edge) bucket.edgeContrastMax = Math.max(bucket.edgeContrastMax, frame.metrics.edge.meanContrast);
     bucket.dynamicRangeMin = Math.min(bucket.dynamicRangeMin, frame.metrics.dynamicRange);
+    if (frame.metrics.sharpnessRatio !== undefined) bucket.sharpnessRatioMin = Math.min(bucket.sharpnessRatioMin ?? 1, frame.metrics.sharpnessRatio);
   }
   for (const bucket of Object.values(byPreset)) bucket.status = bucket.warnFrames ? 'WARN' : 'PASS';
   return { schema: PRO_QA_SCHEMA, framesDir, frames, presets: byPreset,

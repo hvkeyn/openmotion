@@ -31,6 +31,14 @@ export function healPresetOverrides(qaReport, currentOverrides = {}, { iteration
         o.wrapIntensityMul = round(Math.min(3, (o.wrapIntensityMul ?? 1) * 1.25));
         o.wrapSizeAdd = round(Math.min(0.05, (o.wrapSizeAdd ?? 0) + 0.006));
         appliedRules.push({ preset, code, changes: { wrapIntensityMul: 1.25, wrapSizeAdd: 0.006 }, why: 'edge contrast over the alpha boundary' });
+      } else if (code === 'SHARPNESS_DROP') {
+        // Sharpness loss in the final composite: kill camera/layer DOF first,
+        // then add a conservative adaptive sharpen pass (compositor applies it
+        // to bg+fg after the Stage-17 final-composite move).
+        o.dofBlurRadius = 0;
+        o.dofAperture = 0;
+        o.sharpenAdd = round(Math.min(1.2, (o.sharpenAdd ?? 0) + 0.2));
+        appliedRules.push({ preset, code, changes: { dofBlurRadius: 0, dofAperture: 0, sharpenAdd: 0.2 }, why: 'Laplacian variance dropped more than 35% vs the source frame' });
       } else if (code === 'FLAT_CONTRAST') {
         o.contrastMul = round(Math.min(2, (o.contrastMul ?? 1) * 1.15));
         o.saturationMul = round((o.saturationMul ?? 1) * 1.05);

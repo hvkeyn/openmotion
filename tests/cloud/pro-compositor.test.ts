@@ -70,7 +70,31 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
       mc.fillStyle = 'rgb(0,255,255)'; mc.fillRect(72, 44, 16, 12); // overlaps the yellow FG box
       comp.setMidGround(midCanvas);
       comp.render({ ...base }); const withMid = sample();
-      return { plain, wrapped, withMid };
+      // Stage 17: sharpen/clarity/flare sample the FINAL bg+fg composite.
+      const readPixels = () => {
+        const t = document.createElement('canvas'); t.width = W; t.height = H; const g = t.getContext('2d')!;
+        g.drawImage(canvas, 0, 0); return (x: number, y: number) => Array.from(g.getImageData(x, y, 1, 1).data);
+      };
+      const greyBg = document.createElement('canvas'); greyBg.width = W; greyBg.height = H; const gb = greyBg.getContext('2d')!;
+      gb.fillStyle = 'rgb(80,80,80)'; gb.fillRect(0, 0, W, H);
+      const pattern = document.createElement('canvas'); pattern.width = W; pattern.height = H; const pg = pattern.getContext('2d')!;
+      pg.clearRect(0, 0, W, H); pg.fillStyle = 'rgb(170,170,170)'; pg.fillRect(48, 28, 32, 44);
+      pg.fillStyle = 'rgb(32,32,32)'; pg.fillRect(80, 28, 32, 44);
+      const comp2 = new ProCompositor(canvas); comp2.setTexture(0, greyBg); comp2.setTexture(1, greyBg); comp2.setForeground(pattern);
+      comp2.render({ ...base }); let rd = readPixels(); const patternPlain = { left: rd(79, 50), right: rd(80, 50), flat: rd(60, 40) };
+      comp2.render({ ...base, sharpenStrength: 1.2, clarity: 1.0 }); rd = readPixels(); const patternSharp = { left: rd(79, 50), right: rd(80, 50) };
+      comp2.render({ ...base, colorLutPreset: 'tealOrange' }); rd = readPixels(); const patternLut = { flat: rd(60, 40) };
+      // A white FG box on black BG: halation / anamorphic streak must see the cut-out.
+      const black = document.createElement('canvas'); black.width = W; black.height = H; const bk = black.getContext('2d')!;
+      bk.fillStyle = 'rgb(0,0,0)'; bk.fillRect(0, 0, W, H);
+      const spot = document.createElement('canvas'); spot.width = W; spot.height = H; const sg = spot.getContext('2d')!;
+      sg.clearRect(0, 0, W, H); sg.fillStyle = 'rgb(255,255,255)'; sg.fillRect(60, 35, 20, 20);
+      const comp3 = new ProCompositor(canvas); comp3.setTexture(0, black); comp3.setTexture(1, black); comp3.setForeground(spot);
+      const maxOutside = () => { const px = readPixels(); let m = 0; for (let y = 40; y < 50; y++) for (let x = 80; x < 130; x++) m = Math.max(m, px(x, y)[0]); return m; };
+      comp3.render({ ...base }); const flareBase = maxOutside();
+      comp3.render({ ...base, halation: 0.8 }); const flareHalation = maxOutside();
+      comp3.render({ ...base, anamorphicStreak: 1.0 }); const flareStreak = maxOutside();
+      return { plain, wrapped, withMid, patternPlain, patternSharp, patternLut, flareBase, flareHalation, flareStreak };
     });
 
     // 1) Orientation: the DOM top-left quadrant of the source must stay top-left after the WebGL pass.
@@ -87,6 +111,16 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
     // 4) Mid-ground layer sits in front of the background but behind the foreground.
     assert.ok(result.withMid.topLeft[0] > 190 && result.withMid.topLeft[2] > 190 && result.withMid.topLeft[1] < 90, 'mid-ground magenta must cover background: ' + result.withMid.topLeft);
     assert.ok(isYellow(result.withMid.center), 'foreground must stay above mid-ground: ' + result.withMid.center);
+    // 5) Stage 17: sharpen/clarity must act on FG too (old uScene-only code could not see this edge).
+    const plainContrast = Math.abs(result.patternPlain.left[0] - result.patternPlain.right[0]);
+    const sharpContrast = Math.abs(result.patternSharp.left[0] - result.patternSharp.right[0]);
+    assert.ok(sharpContrast > plainContrast + 8, 'sharpen/clarity should increase FG-internal edge contrast: ' + plainContrast + ' -> ' + sharpContrast);
+    // 6) LUT affects the cut-out character (fg), not just uScene.
+    assert.ok(Math.abs(result.patternLut.flat[0] - result.patternPlain.flat[0]) > 4, 'color LUT must grade FG too: ' + result.patternPlain.flat + ' -> ' + result.patternLut.flat);
+    // 7) Halation and anamorphic streak must pick up light from FG and spill it outside its silhouette.
+    assert.equal(result.flareBase, 0, 'black BG + white FG must have no external glow without halation/streak');
+    assert.ok(result.flareHalation > 2, 'halation should read the FG and paint glow around it: ' + result.flareHalation);
+    assert.ok(result.flareStreak > 2, 'anamorphic streak should read the FG: ' + result.flareStreak);
   } finally {
     if (browser) await browser.close();
     await new Promise<void>(resolve => server.close(() => resolve()));

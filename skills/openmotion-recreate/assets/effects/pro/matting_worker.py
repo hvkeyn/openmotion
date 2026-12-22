@@ -147,6 +147,22 @@ def clean_plate(img, alpha, dilate_px=10):
     return clean, binary
 
 
+def boundary_confidence(alpha):
+    """P90 Sobel gradient on the alpha boundary band (0 = no usable cutout, ~0.25+ = crisp).
+
+    A matte can have a plausible alphaMean but still be a wide translucent smear.
+    The DOF gate uses this together with alphaMean so only crisp silhouettes opt in.
+    """
+    a = np.clip(alpha.astype(np.float32), 0.0, 1.0)
+    band = (a > 0.05) & (a < 0.95)
+    if not bool(band.any()):
+        return 0.0
+    gx = cv2.Sobel(a, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(a, cv2.CV_32F, 0, 1, ksize=3)
+    grad = np.sqrt(gx * gx + gy * gy) / 8.0
+    return float(np.clip(np.percentile(grad[band], 90.0), 0.0, 1.0))
+
+
 def self_test():
     """Synthetic checks for the CV pipeline (no weights): alpha is non-empty, clean plate has no hole, smoothing reduces jitter."""
     h, w = 96, 96
@@ -192,10 +208,11 @@ def main():
         infer_ms.append((time.perf_counter() - t_infer) * 1000.0)
         alphas.append(alpha); lumas.append(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0)
     if a.temporal and len(alphas) > 1: alphas = temporal_smooth(alphas, lumas)
-    frames = []; hole_scores = []
+    frames = []; hole_scores = []; boundary_scores = []
     for index, file in enumerate(files):
         img = cv2.imread(str(file), cv2.IMREAD_COLOR)
         alpha = guided_filter_alpha(img, alphas[index]) if name == 'grabcut' else alphas[index]
+        boundary_scores.append(boundary_confidence(alpha))
         rgba = np.dstack([img, (np.clip(alpha, 0, 1) * 255).astype(np.uint8)])
         stem = 'frame-%04d' % (index + 1)
         cv2.imwrite(str(out / 'fg' / (stem + '.png')), rgba)
@@ -208,6 +225,7 @@ def main():
     result = {'ok': True, 'backend': name, 'provider': STATE.get('provider') or ('opencv' if name == 'grabcut' else None),
               'msPerFrame': round(float(np.mean(infer_ms)) if infer_ms else 0.0, 1), 'fallbackReasons': reasons, 'frames': frames,
               'alphaMean': round(float(np.mean([a.mean() for a in alphas])), 4),
+              'boundaryConfidence': round(float(np.mean(boundary_scores)) if boundary_scores else 0.0, 4),
               'cleanPlateUnchangedShare': round(float(np.mean(hole_scores)) if hole_scores else 0, 4), 'seconds': round(time.time() - started, 2)}
     (out / 'worker-result.json').write_text(json.dumps(result, indent=1))
     print(json.dumps(result))

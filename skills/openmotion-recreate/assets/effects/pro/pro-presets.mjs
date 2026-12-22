@@ -1,4 +1,4 @@
-﻿/** Four tuned AMV/edit presets for ProCompositor (WebGL2) + pro-math curves.
+/** Four tuned AMV/edit presets for ProCompositor (WebGL2) + pro-math curves.
  * Each preset: { id, title, description, duration, evaluate(progress, {width,height}, overrides) } -> render options.
  * `overrides` (from pro-healer / healPresetOverrides) are multipliers/offsets applied to the preset output. */
 import { EASES, shakeSample, clamp01 } from './pro-math.mjs';
@@ -26,6 +26,36 @@ export function applyPresetOverrides(options, o = {}) {
   if (o.exposureMul !== undefined) out.exposure = (out.exposure ?? 1) * o.exposureMul;
   for (const [k, f] of [['sharpenStrength', 'sharpenMul'], ['clarity', 'clarityMul'], ['halation', 'halationMul'], ['anamorphicStreak', 'anamorphicMul']]) if (o[f] !== undefined) out[k] = (out[k] ?? 0) * o[f];
   if (o.sharpenAdd !== undefined) out.sharpenStrength = (out.sharpenStrength ?? 0) + o.sharpenAdd;
+  // Healing can disable DOF outright (SHARPNESS_DROP). Parallel to multiply-style
+  // bloom/exposure overrides these are absolute values, clamped to sane ranges.
+  for (const k of ['dofBlurRadius', 'dofAperture']) if (o[k] !== undefined) out[k] = Math.max(0, Number(o[k]) || 0);
+  return out;
+}
+
+/** Presets whose own evaluate() explicitly asks for camera/layer DOF.
+ *  `dreamyAnime` is intentional future-facing membership: its evaluate() may
+ *  opt into DOF with dofBlurRadius/dofAperture; it is never forced on. */
+export const DOF_PRESET_NAMES = Object.freeze(['parallax25D', 'softRomantic', 'goldenSunset', 'dreamyAnime']);
+export const DOF_MASK_ALPHA_MAX = 0.55;
+export const DOF_MASK_BOUNDARY_MIN = 0.12;
+
+/** Optional camera/gauze blur is allowed only when BOTH the preset explicitly
+ *  asked for it and the matte is trustworthy. With weak/soft mattes the frame
+ *  stays 100% sharp: a blurry background is not worth a blurry whole frame.
+ *  Returns a copy; preset evaluation results are never mutated. */
+export function applyDofGate(preset, options, { hasMatting = false, alphaMean = 1, boundaryConfidence = 0 } = {}) {
+  const out = { ...options };
+  const explicit = DOF_PRESET_NAMES.includes(preset)
+    && Number(out.dofBlurRadius ?? 0) > 0.25 && Number(out.dofAperture ?? 0) > 0;
+  const trusted = Boolean(hasMatting)
+    && Number.isFinite(Number(alphaMean)) && Number(alphaMean) < DOF_MASK_ALPHA_MAX
+    && Number.isFinite(Number(boundaryConfidence)) && Number(boundaryConfidence) >= DOF_MASK_BOUNDARY_MIN;
+  if (!(explicit && trusted)) {
+    out.dofFocusDistance = 0; out.dofBlurRadius = 0; out.dofAperture = 0;
+    return out;
+  }
+  out.dofFocusDistance = out.dofFocusDistance ?? 0.25;
+  out.dofBgDepth = out.dofBgDepth ?? 1;
   return out;
 }
 
@@ -251,7 +281,7 @@ export const PRO_PRESETS = {
     description: "Airy glow around contours, sharpened eyes/hair, soft pastel contrast.",
     duration: 2.0,
     evaluate(p, _ctx = {}, overrides = {}) {
-      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1 + 0.03 * EASES.expoOut(p), rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0, bloomThreshold: 0.55, bloomKnee: 0.3, bloomRadius: 1.8, bloomIntensity: 0.42, contrast: 0.16, saturation: 1.08, vignette: 0.18, grain: 0.008, wrapIntensity: 0.7, wrapSize: 0.03, wrapTint: [1, 0.86, 0.95], wrapMode: 'softlight', sharpenStrength: 0.2, clarity: 0.15, rimIntensity: 0.25, rimTint: [1, 0.9, 1] }, overrides);
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1 + 0.03 * EASES.expoOut(p), rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0, bloomThreshold: 0.55, bloomKnee: 0.3, bloomRadius: 1.8, bloomIntensity: 0.42, contrast: 0.16, saturation: 1.08, vignette: 0.18, grain: 0.008, wrapIntensity: 0.7, wrapSize: 0.03, wrapTint: [1, 0.86, 0.95], wrapMode: 'softlight', sharpenStrength: 0.2, clarity: 0.15, rimIntensity: 0.25, rimTint: [1, 0.9, 1], dofBlurRadius: 10, dofAperture: 10, dofFocusDistance: 0.3, dofBgDepth: 1 }, overrides);
     },
   },
   animeRemaster: {
@@ -284,5 +314,3 @@ export function resolveTimelineAt(timeline, t, fallback = { preset: 'parallax25D
 }
 
 export default PRO_PRESETS;
-
-

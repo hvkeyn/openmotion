@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { analyzeFrame, auditFrames } from '../../skills/openmotion-recreate/assets/effects/pro/pro-qa.mjs';
+import { analyzeFrame, auditFrames, laplacianVariance } from '../../skills/openmotion-recreate/assets/effects/pro/pro-qa.mjs';
 
 const W = 64, H = 48;
 function frame(paint: (x: number, y: number) => [number, number, number]) {
@@ -64,5 +64,50 @@ test('auditFrames reads raw RGBA frames + mask and groups status per preset', as
     assert.equal(report.schema, 'openmotion.qa-report.v1');
     assert.equal(report.presets.smoothFlow.status, 'PASS');
     assert.equal(report.summary.frames, 1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('SHARPNESS_DROP: Laplacian variance vs source, with DOF/blur presets exempt', () => {
+  const source = frame((x, y) => { const v = ((x >> 1) + (y >> 1)) & 1 ? 230 : 30; return [v, v, v]; });
+  const blurred = new Uint8Array(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let sum = 0, count = 0;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+      const xx = Math.max(0, Math.min(W - 1, x + dx)), yy = Math.max(0, Math.min(H - 1, y + dy));
+      sum += source[(yy * W + xx) * 4]; count++;
+    }
+    const i = (y * W + x) * 4, v = Math.round(sum / count); blurred[i] = v; blurred[i + 1] = v; blurred[i + 2] = v; blurred[i + 3] = 255;
+  }
+  assert.ok(laplacianVariance(source, { width: W, height: H }) > laplacianVariance(blurred, { width: W, height: H }) * 3);
+  const dropped = analyzeFrame(blurred, { width: W, height: H, preset: 'hardImpact', referenceRgba: source });
+  assert.ok(codes(dropped).includes('SHARPNESS_DROP'), JSON.stringify(dropped.issues));
+  assert.ok(dropped.metrics.sharpnessRatio < 0.65, 'sharpness ratio should reflect >35% loss: ' + dropped.metrics.sharpnessRatio);
+  // Intentional DOF presets are exempt from the warning.
+  for (const preset of ['parallax25D', 'softRomantic', 'goldenSunset', 'dreamyAnime']) {
+    const soft = analyzeFrame(blurred, { width: W, height: H, preset, referenceRgba: source });
+    assert.ok(!codes(soft).includes('SHARPNESS_DROP'), preset + ' should be DOF-exempt');
+  }
+  // Intentional zoom/spin blur presets are exempt too.
+  for (const preset of ['bassDropShake', 'whipZoomIn', 'whipZoomOut', 'spinTransition']) {
+    const soft = analyzeFrame(blurred, { width: W, height: H, preset, referenceRgba: source });
+    assert.ok(!codes(soft).includes('SHARPNESS_DROP'), preset + ' should be zoom/spin-blur-exempt');
+  }
+  // A crisp post-effect frame keeps the source variance and does not warn.
+  const solved = analyzeFrame(source, { width: W, height: H, preset: 'hardImpact', referenceRgba: source });
+  assert.ok(!codes(solved).includes('SHARPNESS_DROP'));
+  assert.ok(Math.abs(solved.metrics.sharpnessRatio - 1) < 0.01);
+});
+
+test('auditFrames loads per-frame referenceFile and reports sharpness ratio', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'motion-qa-ref-'));
+  try {
+    const source = frame((x, y) => { const v = ((x >> 1) + (y >> 1)) & 1 ? 230 : 30; return [v, v, v]; });
+    const blurred = frame((x, y) => { const v = (((x >> 2) + (y >> 2)) & 1) ? 170 : 80; return [v, v, v]; });
+    await writeFile(path.join(dir, 'frame-0.rgba'), blurred);
+    await writeFile(path.join(dir, 'ref-0.rgba'), source);
+    await writeFile(path.join(dir, 'index.json'), JSON.stringify({ width: W, height: H, frames: [{ file: 'frame-0.rgba', referenceFile: 'ref-0.rgba', t: 1 }] }));
+    const report = await auditFrames(dir, [{ preset: 'hardImpact', start: 0, end: 2 }]);
+    assert.ok(report.frames[0].issues.some((i: any) => i.code === 'SHARPNESS_DROP'));
+    assert.ok(report.presets.hardImpact.sharpnessRatioMin < 0.65);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

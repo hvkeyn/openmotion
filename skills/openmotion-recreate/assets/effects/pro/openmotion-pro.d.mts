@@ -3,5 +3,8 @@ export declare function resolveRenderTempDir(workDir: string, options?: { minFre
 export declare function parseProArgs(argv: string[]): any;
 export declare function buildRunConfig(args: any): any;
 export declare function buildDefaultTimeline(duration: number, options?: { step?: number }): any;
+export declare function getMaskConfidence(layers: any): { alphaMean: number | null; boundaryConfidence: number | null; clear: boolean };
+export declare function finalMuxTarget(out: string): { out: string; muxOut: string; alias: string | null };
+export declare function buildSceneHtml(options: any): string;
 export declare function checkDeps(options?: { python?: string; ffmpeg?: string; ffprobe?: string; rife?: string }): { ready: boolean; checks: { name: string; ok: boolean; detail: string; install: string }[] };
 export declare function runPipeline(config: any): Promise<any>;

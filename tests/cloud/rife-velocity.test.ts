@@ -1,36 +1,64 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBeatSpeedCurve, dedupeGrayFrames, poolIndexForSourceFrame, rifeCacheSignature } from '../../skills/openmotion-recreate/assets/effects/pro/rife-velocity.mjs';
+import { buildBeatSpeedCurve, dedupeGrayFrames, poolIndexForSourceFrame, poolBlendForSourceFrame, rifeCacheSignature, DEFAULT_DEDUP_THRESHOLD } from '../../skills/openmotion-recreate/assets/effects/pro/rife-velocity.mjs';
 
 const timeline = {
   schema: 'openmotion.audio-timeline.v1',
   timeline: [
     { preset: 'smoothFlow', start: 0, end: 0.3, peak: 0.1 },
-    { preset: 'hardImpact', start: 0.3, end: 0.85, peak: 0.5 },
-    { preset: 'hardImpact', start: 0.8, end: 1.35, peak: 1.0 },
-    { preset: 'hardImpact', start: 1.3, end: 1.85, peak: 1.5 },
+    { preset: 'hardImpact', start: 0.3, end: 0.85, peak: 0.5, intensity: 0.9 },
+    { preset: 'hardImpact', start: 0.8, end: 1.35, peak: 1.0, intensity: 0.2 },
+    { preset: 'hardImpact', start: 1.3, end: 1.85, peak: 1.5, intensity: 0.2 },
+    { preset: 'hardImpact', start: 2.35, end: 2.85, peak: 2.6, intensity: 0.95 },
+    { preset: 'hardImpact', start: 3.75, end: 4.25, peak: 4.0, intensity: 0.6 },
   ],
 };
 
-test('beat speed curve: whip acceleration before a peak, slow-motion after, returns to 1x by the next beat', () => {
+test('beat speed curve: only strong isolated drops ramp, smooth whip/slow/return, skipped rapid peaks stay 1x', () => {
   const curve = buildBeatSpeedCurve(timeline, { fps: 30, slowmoFactor: 0.3, whipFactor: 2.2, leadFrames: 4 });
-  assert.deepEqual(curve.peaks, [0.5, 1, 1.5]);
+  assert.equal(curve.minRampGap, 1.2);
+  assert.deepEqual(curve.candidatePeaks, [0.5, 1, 1.5, 2.6, 4]);
+  assert.deepEqual(curve.peaks, [0.5, 2.6, 4], 'rapid 0.5 s neighbours are deduped by cooldown; stronger drop wins');
+  assert.deepEqual(curve.skippedPeaks, [1, 1.5]);
+  const baseline = curve.baselineSpeed;
+  assert.ok(Math.abs(baseline - 1) < 0.12, 'normalized baseline speed is near 1x');
   const at = (t: number) => curve.keypoints.reduce((best: any, k: any) => Math.abs(k.t - t) < Math.abs(best.t - t) ? k : best).speed;
   assert.ok(at(0.5) > 2, 'whip peak at the impact: ' + at(0.5));
-  assert.ok(at(0.12) === 1, 'normal speed before the whip window');
-  assert.ok(Math.abs(at(0.6) - 0.3) < 0.01, 'slow-mo after the peak: ' + at(0.6));
-  assert.ok(at(0.9667) > 1.8, 'next peak gets its whip window: ' + at(0.9667));
+  assert.ok(at(0.1) === baseline, 'normal speed before the whip window');
+  assert.ok(Math.abs(at(0.68) - 0.3 * baseline) < 0.02, 'slow-mo after the peak: ' + at(0.68));
+  assert.ok(at(1.3) === baseline && at(1.5) === baseline, 'skipped high-BPM peaks do not produce speed hiccups');
+  assert.ok(at(2.5) > 1 && at(2.5) < 2.2, 'smooth whip ramp-in before the next strong drop: ' + at(2.5));
+  assert.ok(at(2.6) > 2, 'next selected drop gets its whip: ' + at(2.6));
   assert.ok(curve.keypoints.every((k: any, i: number) => i === 0 || k.sourceTime >= curve.keypoints[i - 1].sourceTime), 'integral is monotonic');
   assert.ok(curve.keypoints[0].sourceTime === 0);
   const last = curve.keypoints[curve.keypoints.length - 1];
   assert.ok(Math.abs(last.sourceTime - last.t) < 0.3, 'average speed stays close to 1x: ' + last.sourceTime + ' vs ' + last.t);
+  let maxJump = 0;
+  for (let i = 1; i < curve.keypoints.length; i++) maxJump = Math.max(maxJump, Math.abs(curve.keypoints[i].speed - curve.keypoints[i - 1].speed));
+  assert.ok(maxJump < 1.0, 'quintic ramps have no stepped speed jump: max adjacent delta ' + maxJump);
+  // A short clip handed a full-track audio timeline only schedules ramps inside that clip
+  // and still consumes exactly its own source range (no truncated tail).
+  const clip = buildBeatSpeedCurve(timeline, { fps: 30, duration: 2 });
+  assert.equal(clip.duration, 2);
+  assert.deepEqual(clip.peaks, [0.5]);
+  assert.ok(Math.abs(clip.keypoints[clip.keypoints.length - 1].sourceTime - 2) < 0.01);
+});
+
+test('15 high-BPM hardImpact peaks are reduced by the 1.2 s ramp cooldown', () => {
+  const busy = { timeline: Array.from({ length: 15 }, (_, i) => ({ preset: 'hardImpact', start: Math.max(0, 0.5 + i * 0.25 - 0.1), end: 0.5 + i * 0.25 + 0.1, peak: 0.5 + i * 0.25, intensity: 0.4 + (i % 3) * 0.2 })) };
+  const curve = buildBeatSpeedCurve(busy, { fps: 24, slowmoFactor: 0.35, minRampGap: 1.2 });
+  assert.equal(curve.candidatePeaks.length, 15);
+  assert.ok(curve.peaks.length <= 7, 'cooldown must cut 15 crowded peaks to <=7: ' + curve.peaks.length);
+  assert.ok(curve.peaks.length >= 2, 'main drops are still smoothed');
+  for (let i = 1; i < curve.peaks.length; i++) assert.ok(curve.peaks[i] - curve.peaks[i - 1] >= 1.2 - 1e-6, 'ramp gap ' + (curve.peaks[i] - curve.peaks[i - 1]));
+  assert.ok(curve.skippedPeaks.length >= 8);
 });
 
 test('speed curve respects the slowmoFactor and the integrated sourceTime defines output sampling', () => {
   const curve = buildBeatSpeedCurve(timeline, { fps: 30, slowmoFactor: 0.25, whipFactor: 2.2, leadFrames: 4 });
-  const slow = curve.keypoints.filter((k: any) => k.speed <= 0.26);
+  const slow = curve.keypoints.filter((k: any) => k.speed <= 0.26 * curve.baselineSpeed);
   assert.ok(slow.length >= 2, 'slow-mo frames present');
-  assert.ok(curve.keypoints.some((k: any) => k.speed === 1), 'baseline speed present');
+  assert.ok(curve.keypoints.some((k: any) => k.speed === curve.baselineSpeed), 'baseline speed present');
   const k = curve.keypoints[15]; // 0.5s @30 fps
   assert.ok(k.sourceTime > 0 && k.sourceTime <= k.t + 0.2);
 });
@@ -46,6 +74,11 @@ test('anime dedup: identical or near-identical grey frames collapse to unique ph
   const allUnique = dedupeGrayFrames([f(0), f(40), f(80)], 0.012);
   assert.deepEqual(allUnique.unique, [0, 1, 2]);
   assert.equal(allUnique.duplicates, 0);
+  // Default conservative threshold keeps a small 1/255 effect-phase change; old 0.012 dropped it.
+  assert.equal(DEFAULT_DEDUP_THRESHOLD, 0.003);
+  const phase = dedupeGrayFrames([f(10), f(10), f(11), f(80)]);
+  assert.deepEqual(phase.unique, [0, 2, 3]);
+  assert.equal(phase.duplicates, 1);
 });
 
 test('pool indexing maps a fractional source frame into the RIFE x4 pool', () => {
@@ -56,6 +89,10 @@ test('pool indexing maps a fractional source frame into the RIFE x4 pool', () =>
   assert.equal(poolIndexForSourceFrame(3, unique, poolCount), 6);
   assert.equal(poolIndexForSourceFrame(1, unique, poolCount), 2);
   assert.equal(poolIndexForSourceFrame(99, unique, poolCount), poolCount - 1);
+  assert.ok(Math.abs(poolIndexForSourceFrame(1.2, unique, poolCount) - 2.4) < 1e-9, 'fractional pool position, no rounding');
+  const blend = poolBlendForSourceFrame(1.2, unique, poolCount);
+  assert.equal(blend.a, 2); assert.equal(blend.b, 3); assert.ok(Math.abs(blend.mix - 0.4) < 1e-9);
+  assert.ok(poolIndexForSourceFrame(1.21, unique, poolCount) > poolIndexForSourceFrame(1.2, unique, poolCount), 'sub-frame movement always advances');
 });
 
 test('rife cache signature is deterministic and changes with inputs', () => {
@@ -65,5 +102,3 @@ test('rife cache signature is deterministic and changes with inputs', () => {
   assert.notEqual(a, rifeCacheSignature({ video: 'a.mp4', fps: 30, slowmoFactor: 0.25, dedup: 0.012, factor: 4 }));
   assert.notEqual(a, rifeCacheSignature({ video: 'a.mp4', fps: 30, slowmoFactor: 0.3, dedup: 0.02, factor: 4 }));
 });
-
-

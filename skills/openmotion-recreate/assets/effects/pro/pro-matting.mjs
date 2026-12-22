@@ -84,14 +84,15 @@ function main() {
     schema: LAYERS_SCHEMA, input: { path: path.resolve(input), kind: sourceKind, width: w, height: h, fps: isImage ? 0 : fps, frames: files.length, start, duration },
     settings: { model, dilatePx: Number(value('--dilate') || 10), temporal: true }, backend: result.backend,
     provider: result.provider ?? null, msPerFrame: result.msPerFrame ?? null,
-    fallbackReasons: result.fallbackReasons ?? [], alphaMean: result.alphaMean, cleanPlateUnchangedShare: result.cleanPlateUnchangedShare,
+    fallbackReasons: result.fallbackReasons ?? [], alphaMean: result.alphaMean, boundaryConfidence: result.boundaryConfidence ?? null,
+    cleanPlateUnchangedShare: result.cleanPlateUnchangedShare,
     layers: { source: 'frames', foreground: 'fg', background: 'bg' },
     frames: result.frames.map((frame, i) => ({ index: i + 1, t: isImage ? 0 : Number((start + i / fps).toFixed(3)), source: 'frames/' + frame.source, fg: frame.fg, bg: frame.bg })),
   };
   const errors = validateLayersManifest(manifest);
   if (errors.length) throw new Error('layers manifest invalid: ' + errors.join('; '));
   writeFileSync(path.join(outDir, 'layers-manifest.json'), JSON.stringify(manifest, null, 1));
-  console.log(`layers: ${manifest.frames.length} frames ${w}x${h}; backend=${manifest.backend}; alphaMean=${manifest.alphaMean}; cleanPlate=${manifest.cleanPlateUnchangedShare}`);
+  console.log(`layers: ${manifest.frames.length} frames ${w}x${h}; backend=${manifest.backend}; alphaMean=${manifest.alphaMean}; boundary=${manifest.boundaryConfidence}; cleanPlate=${manifest.cleanPlateUnchangedShare}`);
   console.log('manifest: ' + path.join(outDir, 'layers-manifest.json'));
   if (manifest.fallbackReasons.length) console.log('fallback: ' + manifest.fallbackReasons.join(' | '));
 }

@@ -27,6 +27,22 @@ test('BORDER_ARTIFACT, HARSH_CUTOUT and grade codes map to their override fields
   assert.ok(heal(['WASHED_OUT']).overridesByPreset.hardImpact.exposureMul < 1);
 });
 
+test('SHARPNESS_DROP: heal zeros DOF and raises sharpenStrength via sharpenAdd', () => {
+  const patch = heal(['SHARPNESS_DROP']);
+  const o = patch.overridesByPreset.hardImpact;
+  assert.ok(patch.appliedRules.some((r: any) => r.code === 'SHARPNESS_DROP'));
+  assert.equal(o.dofBlurRadius, 0);
+  assert.equal(o.dofAperture, 0);
+  assert.ok(o.sharpenAdd > 0);
+  const soft = applyPresetOverrides(PRO_PRESETS.parallax25D.evaluate(0.5, { width: 960, height: 540 }) as any, { dofBlurRadius: 0, sharpenAdd: o.sharpenAdd }) as any;
+  assert.equal(soft.dofBlurRadius, 0);
+  assert.equal(soft.dofAperture, 12, 'DOF aperture stays until the compositor DOF gate zeroes it');
+  assert.ok(soft.sharpenStrength > 0);
+  // Applying without dof override keeps parallax DOF untouched.
+  const intact = applyPresetOverrides(PRO_PRESETS.parallax25D.evaluate(0.5, { width: 960, height: 540 }) as any, { sharpenAdd: 0.2 }) as any;
+  assert.ok(intact.dofBlurRadius > 0);
+});
+
 test('a PASS report is idempotent (no rules, no override changes) and guards clamp extremes', () => {
   const pass = healPresetOverrides({ presets: { hardImpact: { status: 'PASS', codes: [] } } }, { hardImpact: { shakeScale: 0.9 } });
   assert.equal(pass.healed, false);

@@ -1,4 +1,4 @@
-﻿# Professional AMV compositing: math, shaders and integration
+# Professional AMV compositing: math, shaders and integration
 
 Date: 2026-12-22. Goal: studio-grade "juice" for OpenMotion вЂ” extreme easing, velocity blur,
 2.5D parallax/DOF, layered Perlin shake, light wrap, multi-pass glow, chromatic aberration,
@@ -640,3 +640,55 @@ typecheck:studio PASS, npm run check PASS, npm run build:studio PASS (1m 7s).
   sources changed); new filters are single-pass approximations (sharpen/clarity/halation/streak sample `uScene` background, so their
   neighbourhood part acts on background; foreground remains sharp as composited); `debandStrength` in animeRemaster is a declared
   field only (grain 0.004 handles dithering). No fresh visual E2E after this palette expansion.
+
+## Stage 17: 1080p sharpness / ripple hardening
+
+Battle-test findings on `Godfall Protocol` (1920x1080, 24 fps, 10 s) were traced to three engine-level
+faults and fixed in the Pro tools, not by per-video workarounds.
+
+1. **No forced DOF (`openmotion-pro.mjs` + `pro-presets.mjs`)** — removed
+   `dofBlurRadius = max(o.dofBlurRadius ?? 0, 10)` / `dofAperture = max(..., 7)` from the generated scene.
+   `applyDofGate(preset, options, {hasMatting, alphaMean, boundaryConfidence})` only permits DOF when
+   the preset itself defines positive `dofBlurRadius`+`dofAperture` (`parallax25D`, `softRomantic`,
+   `goldenSunset`, `dreamyAnime`) and the matte is trustworthy: `alphaMean < 0.55` and
+   `boundaryConfidence >= 0.12`. `animeRemaster`, `hardImpact`, `epicTrailer` and all other presets
+   always get `dofBlurRadius = dofAperture = 0` with `--matting auto`.
+   `matting_worker.py` now emits `boundaryConfidence` (mean P90 Sobel gradient in the 0.05–0.95 alpha
+   band) into `layers-manifest.json` / `pro-matting.mjs`; missing/legacy manifests fail closed.
+   `dreamyAnime` was given its explicit DOF defaults (10 px / 10 aperture / focus 0.3) so the allowlist
+   reflects real preset intent rather than a forced global fallback.
+2. **Filters moved after the FG composite (`pro-compositor.mjs` FINAL_FRAG)** — added `compositeAt(uv)`
+   (background + bloom + wrapped/rimmed foreground exactly as main() composes it). `sharpenStrength`,
+   `clarity`, `halation` and `anamorphicStreak` now sample that composite rather than `uScene`.
+   `colorLutPreset` remains post-composite (now explicitly documented). Light Wrap / Rim still use
+   only `fg.a * (1 - erodedAlpha)` and DO not spill outside the silhouette. WebGL test asserts these
+   effects change the foreground: sharpen/clarity raise an internal FG edge contrast, LUT changes
+   flat FG colour, halation/anamorphic streak read a white FG over black BG and paint outside.
+3. **RIFE velocity (`rife-velocity.mjs`)** —
+   - `buildBeatSpeedCurve`: `minRampGap = 1.2 s`, candidates prioritised by intensity (main drops win),
+     `skippedPeaks` reported; quintic smootherstep whip-in/drop/hold/recovery; uniform baseline
+     renormalisation so the output clip still consumes the full source duration; optional `duration`
+     bounds schedule to the actual clip when a full-track audio timeline is longer.
+   - default `dedupeGrayFrames` threshold is now conservative `0.003` (was 0.012), CLI
+     `--dedup-threshold` default 0.003, and both RIFE and Pro CLIs accept `--no-dedupe` / `dedupe:false`.
+   - `poolIndexForSourceFrame` returns a fractional pool position; new `poolBlendForSourceFrame` and
+     `writePoolSample` linearly blend floor/ceil pool frames with Sharp (`poolMix` in plan), never
+     hard-round (`poolFrame` is fractional; `poolFrameA/B` are logged). `retimeWithRife` is async.
+   - final FFmpeg mux in `openmotion-pro.mjs` writes whitespace/Unicode output names via a
+     whitespace-free alias in the same directory and renames to exact `--out` on success.
+4. **QA + healer (`pro-qa.mjs`, `pro-healer.mjs`)** — exports `laplacianVariance` /
+   `laplacianVarianceFromLuma`; `analyzeFrame` accepts `referenceRgba`/`referenceSharpness`, adds
+   `metrics.sharpness`, `referenceSharpness`, `sharpnessRatio` and raises `SHARPNESS_DROP` when
+   variance falls >35% (`sharpnessDrop=0.35`, `sharpnessRefMin=0.0005`). DOF/zoom/spin-blur presets
+   (`parallax25D`, `softRomantic`, `goldenSunset`, `dreamyAnime`, `bassDropShake`, `whipZoomIn`,
+   `whipZoomOut`, `spinTransition`) are exempt via
+   `thresholds.sharpnessExemptPresets`. `qaVideo` writes per-frame raw reference frames
+   (`referenceFile`) next to QA output; `auditFrames` loads them. Healer's `SHARPNESS_DROP` branch
+   sets `dofBlurRadius=0`, `dofAperture=0` and raises `sharpenAdd` by 0.2 (clamped cumulative 1.2),
+   which `applyPresetOverrides` supports alongside absolute `dofBlurRadius` overrides.
+5. **Tests** — updated/added in `tests/cloud/pro-compositor.test.ts`, `rife-velocity.test.ts`,
+   `pro-qa.test.ts`, `pro-healer.test.ts`, `openmotion-pro.test.ts`. Targeted Stage-17 suite: 35/35 pass
+   (includes WebGL). `npm run typecheck:cloud`, `npm run typecheck:studio`, `npm run check`,
+   `npm run build:studio` pass. Full `npm run test:cloud` has unrelated pre-existing Windows
+   environment failures (expects POSIX paths, system ffmpeg, 23 cloud tools vs 26, temp-dir collision);
+   none of those are in the modified Pro modules/tests.
