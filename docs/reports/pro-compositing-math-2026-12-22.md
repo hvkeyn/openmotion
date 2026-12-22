@@ -530,3 +530,18 @@ background is a separately blurred clean plate with no cyan veil. The old `pro-d
   `shared/phase1-tools.ts` dispatcher; `openmotion_pro_build_prototype` renders a single-clip prototype from the plan's first source
   (multi-clip frame assembly and automatic splice are described by the plan/patch API but not a rendered multi-clip E2E yet);
   the segment re-render hook returns changed clips + splice instructions only.
+
+## Stage 14.5: motion scoring, URL cache, montage executor plumbing (partial)
+
+- `pro-montage.mjs`: `graySamples()` (32x18 grey FFmpeg samples), `analyzeVideoScenes()` (detectScenes + real `motionScore` per
+  scene), `resolveMediaInput()` (http(s) URLs: cache in `<workDir>/downloads` keyed by URL sha1; tries `yt-dlp`, falls back to fetch),
+  `segmentSignature()` / `segmentFile()` (`segments/clip-<id>-<sig>.mp4` content address), `buildConcatArgs()` (FFmpeg concat demuxer,
+  uniform `fps` + `scale=1280:720:flags=lanczos,setsar=1`, libx264 crf 18 preset medium, AAC audio mux), `renderMontagePlan()` and
+  `splicePatchedSegment()` (reuses cached segments, re-renders only `changedClipIds`, reports elapsedMs).
+- `openmotion_pro_analyze_media` now feeds real per-scene motion scores into `buildMontagePlan` and resolves URLs via the cache.
+- Tests: `pro-montage.test.ts` 8 pass — adds segment-cache reuse (second run renders 0 clips) and concat argument checks.
+  `typecheck:cloud` pass.
+- **Still not done**: `renderMontagePlan` requires an injected `renderClip` callback (default per-clip GPU renderer is not wired);
+  openmotion-pro has no `--timeline/--custom-bg/--mid-texture/--rim` flags yet, so per-clip presets/customBg/mid/rim are not applied
+  in an actual multiclip run; no real multiclip E2E or patch-splice video was produced; the three pro tools are still only in the
+  standalone stdio `pro-mcp.mjs` and not exposed through the main cloud `shared/phase1-tools.ts` dispatcher.

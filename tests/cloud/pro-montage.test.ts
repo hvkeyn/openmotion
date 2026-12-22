@@ -1,9 +1,9 @@
-import test from 'node:test';
+﻿import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildScenes, parseSceneTimes, motionScore, buildMontagePlan, patchSegment, MONTAGE_SCHEMA } from '../../skills/openmotion-recreate/assets/effects/pro/pro-montage.mjs';
+import { buildScenes, parseSceneTimes, motionScore, buildMontagePlan, patchSegment, renderMontagePlan, buildConcatArgs, segmentSignature, MONTAGE_SCHEMA } from '../../skills/openmotion-recreate/assets/effects/pro/pro-montage.mjs';
 import { PRO_MCP_TOOLS, callProTool } from '../../skills/openmotion-recreate/assets/effects/pro/pro-mcp.mjs';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -91,3 +91,31 @@ test('stdio MCP server answers initialize + tools/list', () => {
   assert.equal(lines[0].result.serverInfo.name, 'openmotion-pro');
   assert.ok(lines[1].result.tools.some((t: any) => t.name === 'openmotion_pro_patch_segment'));
 });
+
+test('renderMontagePlan caches rendered segments by signature and reuses them on the next call', async () => {
+  const plan = buildMontagePlan({ timeline, duration: 4 }, shots, { fps: 30 });
+  const dir = mkdtempSync(path.join(tmpdir(), 'om-montage-exec-'));
+  try {
+    let calls = 0, concats = 0;
+    const renderClip = async (_clip: any, ctx: any) => { calls++; mkdirSync(path.dirname(ctx.file), { recursive: true }); writeFileSync(ctx.file, 'fake-segment'); };
+    const concat = async (files: string[], out: string) => { concats++; assert.equal(files.length, plan.clips.length); writeFileSync(out, 'joined'); };
+    const first = await renderMontagePlan(plan, { workDir: dir, renderClip, concat });
+    assert.equal(first.renderedClipIds.length, plan.clips.length); assert.equal(first.cachedClipIds.length, 0); assert.equal(concats, 1);
+    calls = 0;
+    const second = await renderMontagePlan(plan, { workDir: dir, renderClip, concat });
+    assert.equal(second.renderedClipIds.length, 0); assert.equal(calls, 0); assert.deepEqual(second.cachedClipIds, plan.clips.map((c: any) => c.id));
+    assert.equal(segmentSignature(plan.clips[0], { fps: 30 }), segmentSignature(plan.clips[0], { fps: 30 }));
+    assert.notEqual(segmentSignature(plan.clips[0]), segmentSignature({ ...plan.clips[0], preset: 'cyberpunkChromatic' }));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('buildConcatArgs builds an FFmpeg concat + multichannel audio mux command', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'om-concat-'));
+  try {
+    const args = buildConcatArgs(['seg1.mp4', 'seg2.mp4'], path.join(dir, 'list.txt'), path.join(dir, 'out.mp4'), 'audio.wav', { fps: 30, width: 1280, height: 720 });
+    assert.ok(args.includes('concat') && args.includes('list.txt') || args.some((a: string) => a.endsWith('list.txt')));
+    assert.ok(args.includes('audio.wav') && args.includes('aac') && args.includes('libx264'));
+    assert.ok(args.includes('fps=30,scale=1280:720:flags=lanczos,setsar=1'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+

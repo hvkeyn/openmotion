@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-/** pro-mcp.mjs — local stdio MCP server exposing the OpenMotion Pro engine to an AI agent:
- *   openmotion_pro_analyze_media  → scene cuts + audio timeline + recommended montage plan
- *   openmotion_pro_build_prototype → run openmotion-pro from a montage plan
- *   openmotion_pro_patch_segment  → declaratively patch a timeline range, report changed clips only
+/** pro-mcp.mjs вЂ” local stdio MCP server exposing the OpenMotion Pro engine to an AI agent:
+ *   openmotion_pro_analyze_media  в†’ scene cuts + audio timeline + recommended montage plan
+ *   openmotion_pro_build_prototype в†’ run openmotion-pro from a montage plan
+ *   openmotion_pro_patch_segment  в†’ declaratively patch a timeline range, report changed clips only
  * Run: node pro-mcp.mjs   (newline-delimited JSON-RPC 2.0 over stdio). */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -11,20 +11,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeAudio, buildAudioTimeline, decodeAudio } from './pro-audio.mjs';
-import { buildMontagePlan, detectScenes, patchSegment, MONTAGE_SCHEMA } from './pro-montage.mjs';
+import { buildMontagePlan, detectScenes, patchSegment, analyzeVideoScenes, resolveMediaInput, MONTAGE_SCHEMA } from './pro-montage.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const PRO_MCP_VERSION = '1.0.0';
 
 export const PRO_MCP_TOOLS = [
-  { name: 'openmotion_pro_analyze_media', title: 'OpenMotion Pro · Analyze Media',
+  { name: 'openmotion_pro_analyze_media', title: 'OpenMotion Pro В· Analyze Media',
     description: 'Download/analyze one or more videos and optional audio. Returns scene cuts, motion-ranked shots, the beat/section audio timeline and a recommended openmotion.montage-plan.v1 JSON.',
     inputSchema: { type: 'object', properties: { videos: { type: 'array', items: { type: 'string' }, description: 'Local paths or http(s) URLs of video clips.' },
       audio: { type: 'string', description: 'Optional local audio path or URL.' }, fps: { type: 'number' }, threshold: { type: 'number' }, audioTimeline: { type: 'object', description: 'Optional pre-computed openmotion.audio-timeline.v1 to reuse.' } }, required: ['videos'] } },
-  { name: 'openmotion_pro_build_prototype', title: 'OpenMotion Pro · Build Prototype',
+  { name: 'openmotion_pro_build_prototype', title: 'OpenMotion Pro В· Build Prototype',
     description: 'Build an AMV prototype from a montage plan with openmotion-pro (matting, RIFE speed ramps, custom backgrounds, mid-ground layers, QA self-healing). Returns paths + the pro manifest.',
     inputSchema: { type: 'object', properties: { planPath: { type: 'string' }, plan: { type: 'object' }, outDir: { type: 'string' }, width: { type: 'number' }, fps: { type: 'number' }, matting: { enum: ['auto', 'none'] }, style: { enum: ['default', 'cyberpunk', 'vhs', 'romantic'] }, velocity: { enum: ['auto', 'off'] }, maxHeal: { type: 'number' }, audio: { type: 'string' }, render: { type: 'boolean', description: 'false = only write the plan and return the resolved command' } }, required: ['outDir'] } },
-  { name: 'openmotion_pro_patch_segment', title: 'OpenMotion Pro · Patch Segment',
+  { name: 'openmotion_pro_patch_segment', title: 'OpenMotion Pro В· Patch Segment',
     description: 'Edit a time range of an existing montage plan (preset, custom background, rim light, effects, speed) and get the minimal set of clips to re-render (segment-only splice).',
     inputSchema: { type: 'object', properties: { planPath: { type: 'string' }, outPath: { type: 'string' }, from: { type: 'number' }, to: { type: 'number' }, preset: { type: 'string' },
       background: { type: 'string', description: 'New custom background asset path for the segment.' }, rimIntensity: { type: 'number' },
@@ -50,15 +50,15 @@ export async function callProTool(name, args = {}) {
     const ffmpeg = process.env.HYPERFRAMES_FFMPEG_PATH || 'ffmpeg';
     const shots = [], reports = [];
     for (const item of videos) {
-      const src = /^https?:\/\//i.test(item) ? await download(item, workDir) : item;
+      const src = await resolveMediaInput(item, workDir);
       if (!existsSync(src)) throw new Error('video not found: ' + src);
-      const detection = detectScenes(src, { ffmpeg, threshold: args.threshold ?? 0.28 });
+      const detection = analyzeVideoScenes(src, { ffmpeg, threshold: args.threshold ?? 0.28, fps: args.fps ?? 30 });
       reports.push({ source: src, duration: detection.duration, cuts: detection.cuts, scenes: detection.scenes.length });
-      for (const scene of detection.scenes) shots.push({ source: src, start: scene.start, end: scene.end, score: Number((Math.random() * 0 + (scene.end - scene.start)).toFixed(3)) });
+      for (const scene of detection.scenes) shots.push({ source: src, start: scene.start, end: scene.end, score: scene.score });
     }
     let timeline = args.audioTimeline;
     if (!timeline && args.audio) {
-      const audio = /^https?:\/\//i.test(args.audio) ? await download(args.audio, workDir) : args.audio;
+      const audio = await resolveMediaInput(args.audio, workDir);
       timeline = buildAudioTimeline(analyzeAudio(decodeAudio(audio, ffmpeg), 44100));
     }
     if (!timeline) timeline = buildAudioTimeline({ duration: Math.max(...shots.map(s => s.end), 1), onsets: { low: [], mid: [], high: [] }, sections: [{ type: 'steady', start: 0, end: Math.max(...shots.map(s => s.end), 1) }], bpm: 120, beats: [] });
@@ -118,3 +118,4 @@ async function serveStdio() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) serveStdio().catch(error => { console.error('PRO_MCP_ERROR: ' + error.message); process.exitCode = 1; });
+
