@@ -1,4 +1,4 @@
-/** Four tuned AMV/edit presets for ProCompositor (WebGL2) + pro-math curves.
+﻿/** Four tuned AMV/edit presets for ProCompositor (WebGL2) + pro-math curves.
  * Each preset: { id, title, description, duration, evaluate(progress, {width,height}, overrides) } -> render options.
  * `overrides` (from pro-healer / healPresetOverrides) are multipliers/offsets applied to the preset output. */
 import { EASES, shakeSample, clamp01 } from './pro-math.mjs';
@@ -39,7 +39,7 @@ export const PRO_PRESETS = {
         zoom: 1 + 0.05 * entry + 0.42 * Math.sin(Math.PI * pulse),
         rotate: shake.rotation, shakeX: shake.x / width, shakeY: shake.y / height,
         chroma: 0.012 * pulse, distort: -0.12 * pulse,
-        bloomThreshold: 0.55, bloomKnee: 0.18, bloomRadius: 1, bloomIntensity: 0.45 + 0.9 * pulse,
+        bloomThreshold: 0.64, bloomKnee: 0.16, bloomRadius: 1, bloomIntensity: 0.18 + 0.42 * pulse,
         ...gradeBase, contrast: 0.36, saturation: 1.08, vignette: 0.28,
         ...wrapBase, wrapIntensity: 0.45,
       }, overrides);
@@ -55,7 +55,7 @@ export const PRO_PRESETS = {
       return applyPresetOverrides({
         zoom: 1 + 0.08 * glide, rotate: 0.15 * drift * 50, shakeX: 0, shakeY: 0,
         chroma: 0, distort: 0,
-        bloomThreshold: 0.62, bloomKnee: 0.25, bloomRadius: 1, bloomIntensity: 0.35 + 0.15 * glide,
+        bloomThreshold: 0.68, bloomKnee: 0.25, bloomRadius: 1, bloomIntensity: 0.2 + 0.08 * glide,
         contrast: 0.22, saturation: 1.04, vignette: 0.2, grain: 0.015,
         ...wrapBase, wrapIntensity: 0.4, wrapSize: 0.022,
       }, overrides);
@@ -69,7 +69,7 @@ export const PRO_PRESETS = {
       const pulse = 0.5 + 0.5 * Math.sin(p * Math.PI * 2);
       return applyPresetOverrides({
         zoom: 1.02 + 0.01 * pulse, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.003, distort: 0,
-        bloomThreshold: 0.35, bloomKnee: 0.3, bloomRadius: 1.25, bloomIntensity: 0.75 + 0.2 * pulse,
+        bloomThreshold: 0.42, bloomKnee: 0.3, bloomRadius: 1.25, bloomIntensity: 0.45 + 0.15 * pulse,
         contrast: 0.55, saturation: 1.28, vignette: 0.34, grain: 0.025,
         wrapSize: 0.03, wrapIntensity: 0.9, wrapTint: [0.6, 0.9, 1.0], wrapMode: 'screen',
       }, overrides);
@@ -84,7 +84,7 @@ export const PRO_PRESETS = {
       const focus = 0.15 + 0.65 * EASES.softInOut(clamp01(p));
       return applyPresetOverrides({
         zoom: 1 + 0.12 * push, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0,
-        bloomThreshold: 0.58, bloomKnee: 0.22, bloomRadius: 1, bloomIntensity: 0.45,
+        bloomThreshold: 0.66, bloomKnee: 0.22, bloomRadius: 1, bloomIntensity: 0.25,
         contrast: 0.32, saturation: 1.05, vignette: 0.3, grain: 0.04,
         ...wrapBase, wrapIntensity: 0.5, wrapSize: 0.026,
         dofFocusDistance: focus, dofBlurRadius: 14, dofAperture: 12, dofBgDepth: 1,
@@ -100,7 +100,7 @@ export const PRO_PRESETS = {
       return applyPresetOverrides({
         zoom: 1.015 + 0.006 * wobble, rotate: 0.2 * wobble, shakeX: 0.0015 * Math.sin(p * 31), shakeY: 0.0009 * Math.sin(p * 17),
         chroma: 0.004, distort: 0,
-        bloomThreshold: 0.62, bloomKnee: 0.22, bloomRadius: 1, bloomIntensity: 0.35,
+        bloomThreshold: 0.69, bloomKnee: 0.22, bloomRadius: 1, bloomIntensity: 0.22,
         contrast: 0.26, saturation: 0.95, vignette: 0.38, grain: 0.085,
         wrapSize: 0.022, wrapIntensity: 0.45, wrapTint: [1.0, 0.86, 0.68], wrapMode: 'screen',
         scanlineStrength: 0.22, scanlineCount: 240, chromaBleed: 0.0035, retroJitter: 0.0012, vignetteWarmth: 0.85,
@@ -116,7 +116,7 @@ export const PRO_PRESETS = {
       return applyPresetOverrides({
         zoom: 1.02 + 0.05 * pulse, rotate: -0.8 * pulse, shakeX: 0.002 * pulse, shakeY: 0.001 * pulse,
         chroma: 0.018 * pulse, distort: -0.05 * pulse, chromaBleed: 0.0025,
-        bloomThreshold: 0.32, bloomKnee: 0.16, bloomRadius: 1.25, bloomIntensity: 0.8 + 0.45 * pulse,
+        bloomThreshold: 0.4, bloomKnee: 0.16, bloomRadius: 1.25, bloomIntensity: 0.5 + 0.28 * pulse,
         contrast: 0.5, saturation: 1.32, vignette: 0.3, grain: 0.025,
         wrapSize: 0.03, wrapIntensity: 0.85, wrapTint: [1.0, 0.28, 0.86], wrapMode: 'screen',
       }, overrides);
@@ -130,7 +130,7 @@ export const PRO_PRESETS = {
       const glide = EASES.expoOut(clamp01(p / 0.85));
       return applyPresetOverrides({
         zoom: 1 + 0.06 * glide, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0,
-        bloomThreshold: 0.6, bloomKnee: 0.3, bloomRadius: 2.2, bloomIntensity: 0.38 + 0.12 * glide,
+        bloomThreshold: 0.68, bloomKnee: 0.3, bloomRadius: 2.2, bloomIntensity: 0.25 + 0.08 * glide,
         contrast: 0.18, saturation: 1.03, vignette: 0.22, grain: 0.015,
         wrapSize: 0.032, wrapIntensity: 0.7, wrapTint: [1.0, 0.82, 0.64], wrapMode: 'softlight',
         dofFocusDistance: 0.25, dofBlurRadius: 18, dofAperture: 14, dofBgDepth: 1, blackLift: 0.035,
@@ -159,3 +159,4 @@ export function resolveTimelineAt(timeline, t, fallback = { preset: 'parallax25D
 }
 
 export default PRO_PRESETS;
+

@@ -301,7 +301,7 @@ export async function runPipeline(config) {
       writeFileSync(path.join(siteDir, 'hyperframes.json'), JSON.stringify({ fps, width: W, height: H }, null, 2));
       const renderDir = path.join(workDir, 'renders'); mkdirSync(renderDir, { recursive: true });
       const videoOut = path.join(renderDir, `iter-${iteration}.mp4`);
-      const r = spawnSync(process.execPath, [cli, 'render', siteDir, '--output', videoOut, '--fps', String(fps), '--quality', 'draft'],
+      const r = spawnSync(process.execPath, [cli, 'render', siteDir, '--output', videoOut, '--fps', String(fps), '--quality', 'high'],
         { stdio: 'inherit', env: { ...process.env, TEMP: renderTemp.tempDir, TMP: renderTemp.tempDir } });
       if (r.status !== 0) throw new Error('HyperFrames render failed in iteration ' + iteration);
       return videoOut;
@@ -310,10 +310,12 @@ export async function runPipeline(config) {
   });
   const finalVideo = result.video;
   mkdirSync(path.dirname(out), { recursive: true });
-  if (audioSource) {
-    const a = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', finalVideo, '-i', audioSource, '-c:v', 'copy', '-c:a', 'aac', '-shortest', out], { encoding: 'utf8' });
-    if (a.status !== 0) throw new Error('audio mux failed: ' + String(a.stderr).slice(0, 200));
-  } else copyFileSync(finalVideo, out);
+  // Final delivery encode: libx264 CRF 18 / preset medium / yuv420p; audio is muxed in the same FFmpeg pass.
+  const encodeArgs = ['-hide_banner', '-loglevel', 'error', '-y', '-i', finalVideo];
+  if (audioSource) encodeArgs.push('-i', audioSource, '-map', '0:v:0', '-map', '1:a:0', '-c:a', 'aac', '-shortest');
+  encodeArgs.push('-c:v', 'libx264', '-crf', '18', '-preset', 'medium', '-pix_fmt', 'yuv420p', out);
+  const enc = spawnSync(ffmpeg, encodeArgs, { encoding: 'utf8' });
+  if (enc.status !== 0) throw new Error('final encode/mux failed: ' + String(enc.stderr).slice(0, 200));
   copyFileSync(path.join(workDir, 'qa', 'qa-report.json'), path.join(workDir, 'qa-report-final.json'));
   writeFileSync(path.join(workDir, 'heal-history.json'), JSON.stringify(history, null, 1));
   const presetCounts = timeline.reduce((m, e) => ((m[e.preset] = (m[e.preset] ?? 0) + 1), m), {});

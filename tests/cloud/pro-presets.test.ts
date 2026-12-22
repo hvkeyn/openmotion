@@ -1,4 +1,4 @@
-import test from 'node:test';
+﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PRO_PRESETS, applyPresetOverrides, applyStyleToTimeline, PRO_STYLES } from '../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs';
 import { parseProArgs, buildRunConfig, buildDefaultTimeline } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
@@ -29,8 +29,8 @@ test('vhsRetro enables scanlines, YIQ chroma bleed, jitter, warm vignette and he
 test('cyberpunkChromatic reaches chroma 0.018 on its peak with low threshold and neon wrap', () => {
   const peak: any = PRO_PRESETS.cyberpunkChromatic.evaluate(0.4, { width: 960, height: 540 });
   assert.ok(Math.abs(peak.chroma - 0.018) < 1e-9);
-  assert.equal(peak.bloomThreshold, 0.32);
-  assert.ok(peak.bloomIntensity > 0.8 && peak.saturation > 1.2);
+  assert.equal(peak.bloomThreshold, 0.4);
+  assert.ok(peak.bloomIntensity > 0.5 && peak.saturation > 1.2);
   const low: any = PRO_PRESETS.cyberpunkChromatic.evaluate(0, { width: 960, height: 540 });
   assert.ok(low.chroma < 0.001, 'chroma pulses back down outside the peak');
   assert.ok(peak.wrapTint[0] > peak.wrapTint[1], 'magenta wrap tint');
@@ -70,3 +70,4 @@ test('style flag maps timeline entries to the themed preset and is validated', (
   assert.deepEqual(applyStyleToTimeline(tl.timeline, 'default').map((e: any) => e.preset), tl.timeline.map((e: any) => e.preset));
   assert.throws(() => parseProArgs(['--video', 'v.mp4', '--out', 'o.mp4', '--style', 'nope']));
 });
+

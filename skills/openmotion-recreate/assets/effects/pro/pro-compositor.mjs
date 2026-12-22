@@ -128,11 +128,14 @@ void main() {
     vec4 narrow = texture(uWrapNarrow, uv), wide = texture(uWrapWide, uv);
     vec4 blurred = mix(narrow, wide, uWrapMix);
     float aBlur = blurred.a; vec3 bgBlur = blurred.rgb;
-    vec3 wrapLight = bgBlur * uWrapTint * uWrapIntensity;
+    // Light Wrap lives STRICTLY inside a narrow silhouette band: fg.a * (1 - erodedAlpha),
+    // where erodedAlpha is the blurred alpha clamped to the solid interior. No full-frame halo / spill.
+    float eroded = smoothstep(0.55, 0.92, aBlur);
+    float edgeBand = fa * (1.0 - eroded);
+    vec3 wrapLight = bgBlur * uWrapTint * uWrapIntensity * edgeBand;
     vec3 litFg = uWrapMode < 0.5 ? screenBlend(fg, wrapLight) : softLight(fg, wrapLight);
-    // spilled light just outside the silhouette, weighted by the blurred alpha
-    vec3 halo = wrapLight * (1.0 - fa) * smoothstep(0.03, 0.55, aBlur);
-    col = screenBlend(mix(col, litFg, fa), halo);
+    // Foreground stays pixel-sharp and opaque by its own alpha; nothing is added outside it.
+    col = mix(col, litFg, fa);
   }
   // VHS chroma bleed: keep Y of the composite, take chroma from a horizontally shifted scene sample (YIQ).
   if (uChromaBleed > 0.00001) {
@@ -140,6 +143,9 @@ void main() {
     vec3 a = rgb2yiq(col), b = rgb2yiq(shifted);
     col = yiq2rgb(vec3(a.x, mix(a.yz, b.yz, 0.65)));
   }
+  // The S-curve 3x^2-2x^3 is only valid on [0,1]: HDR base + bloom can exceed 1, which would fold
+  // high values negative (cyan sky turning red). Clamp the HDR composite before grading.
+  col = clamp(col, 0.0, 1.0);
   col = mix(col, col * col * (3.0 - 2.0 * col), uContrast);
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(luma), col, uSaturation);
@@ -227,14 +233,15 @@ export class ProCompositor {
   setTexture(slot, image) {
     const gl = this.gl; const texture = this.upload(slot);
     gl.activeTexture(gl.TEXTURE0 + slot); gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    // WebGL texture row 0 is the bottom row: flip image uploads so uv.y=0 == image bottom (upright DOM orientation).
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
     return texture;
   }
   setForeground(image) {
     const texture = this.upload(2); const gl = this.gl;
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
     this.hasForeground = true; return texture;
   }
@@ -253,7 +260,7 @@ export class ProCompositor {
   render(options = {}) {
     const gl = this.gl, canvas = this.canvas, w = canvas.width, h = canvas.height, U = this.uniforms;
     const { time = 0, mix = 0, zoom = 1, rotate = 0, shakeX = 0, shakeY = 0, chroma = 0, distort = 0,
-      bloomThreshold = 0.55, bloomKnee = 0.2, bloomRadius = 1, bloomIntensity = 0.6,
+      bloomThreshold = 0.66, bloomKnee = 0.18, bloomRadius = 1, bloomIntensity = 0.35,
       contrast = 0.3, saturation = 1.05, vignette = 0.25, grain = 0.02,
       wrapSize = 0.02, wrapIntensity = 0.5, wrapTint = [1, 1, 1], wrapMode = 'screen', motionBlur = true, motionBlurSamples = 14,
       dofFocusDistance = 0, dofBlurRadius = 0, dofAperture = 0, dofBgDepth = 1, exposure = 1,

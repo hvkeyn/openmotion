@@ -473,3 +473,36 @@ the pro CLI is `skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs
   (rife, openmotion-pro, local-pro-render, pro-presets, pro-healer, pro-qa) **30 pass**.
   `npm run typecheck:cloud`, `npm run typecheck:studio`, `npm run check` PASS; `npm run build:studio` PASS
   (`built in 36.79s`).
+
+## Stage 13: render hotfix (orientation, HDR grade, wrap confinement, 720p delivery)
+
+Root causes found while re-checking `pro-demo-rife.mp4` and fixed:
+
+1. **Upside-down frame** - WebGL texture row 0 is the bottom row, but `setTexture()` / `setForeground()` uploaded images with
+   `UNPACK_FLIP_Y_WEBGL = false`. With `uv = gl_FragCoord.xy / uResolution` the image landed vertically flipped (COUB watermark
+   upside-down). Both uploads now use `UNPACK_FLIP_Y_WEBGL = true`. `mirrorUv()` is identity for uv in [0,1] (verified) and
+   `sceneUv()` is identity at zoom 1 / rotate 0 / shake 0 / distort 0 - no change needed there.
+2. **Red/green psychedelic sky + milky wash** - the linear HDR composite `base + bloom` could exceed 1; the S-curve
+   `col*col*(3-2*col)` then folds high values negative (cyan sky turned red). `col = clamp(col, 0.0, 1.0)` is now applied before
+   the contrast S-curve. Bloom was also reduced across the board: `render()` defaults now `bloomIntensity 0.35`, `bloomThreshold 0.66`;
+   presets: hardImpact .18+.42*pulse @ .64, smoothFlow .2+.08 @ .68, neonAnime .45+.15 @ .42, parallax25D .25 @ .66,
+   vhsRetro .22 @ .69, cyberpunkChromatic .5+.28 @ .40, softRomantic .25+.08 @ .68 (bloomRadius 2.2 kept).
+3. **Light Wrap spilled over the frame / FG washed out** - old code screened `wrapLight` into the whole foreground
+   (`mix(col, litFg, fa)`) and added a halo outside. Now: `erodedAlpha = smoothstep(0.55, 0.92, aBlur)`,
+   `edgeBand = fg.a * (1 - erodedAlpha)`, `wrapLight = bgBlur * tint * wrapIntensity * edgeBand`,
+   `col = mix(col, blend(fg, wrapLight), fa)` - foreground stays sharp and opaque by its own alpha, no light outside;
+   wrap only lights a narrow band inside the silhouette.
+4. **720p delivery** - E2E rerun on a 1280x720 Tsaritsa clip (`e2e/clip-720.mp4`, created at CRF 18) with `--width 1280`.
+   HyperFrames render quality raised `draft -> high`; final FFmpeg pass re-encodes video with
+   `-c:v libx264 -crf 18 -preset medium -pix_fmt yuv420p` and muxes AAC audio (no more `-c:v copy`).
+
+**Verification**: `tests/cloud/pro-compositor.test.ts` (headless Chrome + SwiftShader WebGL2 via puppeteer-core) checks the real
+ProCompositor output: red/green/blue/white quadrant background keeps top-left red (orientation preserved), opaque yellow FG box
+replaces the centre while outside stays background, Light Wrap leaves the FG centre and the outside pixel unchanged (confined to
+edge). Affected suites 23 pass; `npm run typecheck:cloud`, `npm run typecheck:studio`, `npm run check` PASS.
+
+**E2E fixed render**: `e2e/result/pro-demo-rife-fixed.mp4` - 1280x720, 30 fps, 3.0 s, H.264 ~17.7 Mbps + AAC, 6.67 MB;
+RIFE auto: 90 -> 68 unique (22 duplicate frames), pool 269; isnet-anime CUDA; heal 2 iterations, **QA 9/9 PASS**
+(overrides parallax25D bloomIntensityMul .6123/threshold +.08/exposureMul .7904; hardImpact .45/+.08/.75).
+Frame at 00:02 (`e2e/fixed-at2.png`) visually verified: COUB watermark reads normally at bottom-right, characters are sharp,
+background is a separately blurred clean plate with no cyan veil. The old `pro-demo-rife.mp4` is kept as the broken reference.
