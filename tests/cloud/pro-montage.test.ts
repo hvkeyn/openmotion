@@ -72,7 +72,7 @@ test('MCP tool catalogue exposes the three pro tools and patch tool edits a plan
   try {
     const planPath = path.join(dir, 'montage-plan.json');
     writeFileSync(planPath, JSON.stringify(buildMontagePlan({ timeline, duration: 4 }, shots, { fps: 30 }), null, 1));
-    const out = await callProTool('openmotion_pro_patch_segment', { planPath, from: 2.3, to: 3.2, preset: 'hardImpact', background: 'city.png', rimIntensity: 0.9, effects: { grain: 0.01 } });
+    const out = await callProTool('openmotion_pro_patch_segment', { planPath, from: 2.3, to: 3.2, preset: 'hardImpact', background: 'city.png', rimIntensity: 0.9, effects: { grain: 0.01 }, render: false });
     assert.equal(out.rerender, 'segment-only');
     assert.ok(out.changedClipIds.length > 0);
     const saved = JSON.parse(readFileSync(planPath, 'utf8'));
@@ -118,4 +118,5 @@ test('buildConcatArgs builds an FFmpeg concat + multichannel audio mux command',
     assert.ok(args.includes('fps=30,scale=1280:720:flags=lanczos,setsar=1'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
 

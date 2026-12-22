@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-/** pro-mcp.mjs вЂ” local stdio MCP server exposing the OpenMotion Pro engine to an AI agent:
- *   openmotion_pro_analyze_media  в†’ scene cuts + audio timeline + recommended montage plan
- *   openmotion_pro_build_prototype в†’ run openmotion-pro from a montage plan
- *   openmotion_pro_patch_segment  в†’ declaratively patch a timeline range, report changed clips only
+/** pro-mcp.mjs РІР‚вЂќ local stdio MCP server exposing the OpenMotion Pro engine to an AI agent:
+ *   openmotion_pro_analyze_media  РІвЂ вЂ™ scene cuts + audio timeline + recommended montage plan
+ *   openmotion_pro_build_prototype РІвЂ вЂ™ run openmotion-pro from a montage plan
+ *   openmotion_pro_patch_segment  РІвЂ вЂ™ declaratively patch a timeline range, report changed clips only
  * Run: node pro-mcp.mjs   (newline-delimited JSON-RPC 2.0 over stdio). */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -11,20 +11,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeAudio, buildAudioTimeline, decodeAudio } from './pro-audio.mjs';
-import { buildMontagePlan, detectScenes, patchSegment, analyzeVideoScenes, resolveMediaInput, MONTAGE_SCHEMA } from './pro-montage.mjs';
+import { buildMontagePlan, detectScenes, patchSegment, analyzeVideoScenes, resolveMediaInput, renderMontagePlan, splicePatchedSegment, MONTAGE_SCHEMA } from './pro-montage.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const PRO_MCP_VERSION = '1.0.0';
 
 export const PRO_MCP_TOOLS = [
-  { name: 'openmotion_pro_analyze_media', title: 'OpenMotion Pro В· Analyze Media',
+  { name: 'openmotion_pro_analyze_media', title: 'OpenMotion Pro Р’В· Analyze Media',
     description: 'Download/analyze one or more videos and optional audio. Returns scene cuts, motion-ranked shots, the beat/section audio timeline and a recommended openmotion.montage-plan.v1 JSON.',
     inputSchema: { type: 'object', properties: { videos: { type: 'array', items: { type: 'string' }, description: 'Local paths or http(s) URLs of video clips.' },
       audio: { type: 'string', description: 'Optional local audio path or URL.' }, fps: { type: 'number' }, threshold: { type: 'number' }, audioTimeline: { type: 'object', description: 'Optional pre-computed openmotion.audio-timeline.v1 to reuse.' } }, required: ['videos'] } },
-  { name: 'openmotion_pro_build_prototype', title: 'OpenMotion Pro В· Build Prototype',
+  { name: 'openmotion_pro_build_prototype', title: 'OpenMotion Pro Р’В· Build Prototype',
     description: 'Build an AMV prototype from a montage plan with openmotion-pro (matting, RIFE speed ramps, custom backgrounds, mid-ground layers, QA self-healing). Returns paths + the pro manifest.',
     inputSchema: { type: 'object', properties: { planPath: { type: 'string' }, plan: { type: 'object' }, outDir: { type: 'string' }, width: { type: 'number' }, fps: { type: 'number' }, matting: { enum: ['auto', 'none'] }, style: { enum: ['default', 'cyberpunk', 'vhs', 'romantic'] }, velocity: { enum: ['auto', 'off'] }, maxHeal: { type: 'number' }, audio: { type: 'string' }, render: { type: 'boolean', description: 'false = only write the plan and return the resolved command' } }, required: ['outDir'] } },
-  { name: 'openmotion_pro_patch_segment', title: 'OpenMotion Pro В· Patch Segment',
+  { name: 'openmotion_pro_patch_segment', title: 'OpenMotion Pro Р’В· Patch Segment',
     description: 'Edit a time range of an existing montage plan (preset, custom background, rim light, effects, speed) and get the minimal set of clips to re-render (segment-only splice).',
     inputSchema: { type: 'object', properties: { planPath: { type: 'string' }, outPath: { type: 'string' }, from: { type: 'number' }, to: { type: 'number' }, preset: { type: 'string' },
       background: { type: 'string', description: 'New custom background asset path for the segment.' }, rimIntensity: { type: 'number' },
@@ -69,30 +69,24 @@ export async function callProTool(name, args = {}) {
     const plan = loadPlan(args); if (plan.schema !== MONTAGE_SCHEMA) throw new Error('expected ' + MONTAGE_SCHEMA);
     const outDir = path.resolve(args.outDir); mkdirSync(outDir, { recursive: true });
     const planPath = path.join(outDir, 'montage-plan.json'); writeFileSync(planPath, JSON.stringify(plan, null, 1));
-    const first = plan.clips?.[0]; if (!first) throw new Error('plan has no clips');
-    const outFile = path.join(outDir, 'prototype.mp4');
-    const cmd = [path.join(HERE, 'openmotion-pro.mjs'), '--video', first.source, '--out', outFile, '--fps', String(args.fps ?? plan.fps ?? 30), '--width', String(args.width ?? 1280),
-      '--matting', args.matting ?? 'auto', '--style', args.style ?? 'default', '--velocity', args.velocity ?? (first.speed?.mode === 'auto' ? 'auto' : 'off'), '--max-heal', String(args.maxHeal ?? 3),
-      ...(args.audio ? ['--audio', args.audio] : []), '--work-dir', path.join(outDir, 'work')];
-    const result = { schema: 'openmotion.pro-build-prototype.v1', planPath, outFile, command: 'node ' + cmd.join(' '), rendered: false };
-    if (args.render === false) return result;
-    const r = spawnSync(process.execPath, cmd, { encoding: 'utf8', stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 });
-    result.rendered = r.status === 0;
-    if (r.status === 0 && existsSync(path.join(outDir, 'manifest.json'))) result.manifest = JSON.parse(readFileSync(path.join(outDir, 'manifest.json'), 'utf8'));
-    else result.stderr = String(r.stderr || '').slice(-2000);
-    return result;
+    const workDir = path.join(outDir, 'work');
+    if (args.render === false) return { schema: 'openmotion.pro-build-prototype.v1', planPath, rendered: false };
+    const started = Date.now();
+    const result = await renderMontagePlan(plan, { workDir, width: args.width ?? 1280, fps: args.fps ?? plan.fps ?? 30, matting: args.matting ?? 'auto', style: args.style ?? 'default', audio: args.audio ?? null, maxHeal: args.maxHeal ?? 3 });
+    return { schema: 'openmotion.pro-build-prototype.v1', planPath, video: result.video, renderedClipIds: result.renderedClipIds, cachedClipIds: result.cachedClipIds, elapsedMs: Date.now() - started, segments: result.segments };
   }
   if (name === 'openmotion_pro_patch_segment') {
     if (!args.planPath) throw new Error('planPath is required');
     const plan = JSON.parse(readFileSync(args.planPath, 'utf8'));
     const patch = { from: args.from, to: args.to, ...(args.preset ? { preset: args.preset } : {}), ...(args.background !== undefined ? { background: args.background } : {}),
       ...(args.rimIntensity !== undefined ? { rimIntensity: args.rimIntensity } : {}), ...(args.effects ? { effects: args.effects } : {}), ...(args.speed ? { speed: args.speed } : {}), ...(args.intensity !== undefined ? { intensity: args.intensity } : {}) };
-    const result = patchSegment(plan, patch);
-    const outPath = args.outPath || args.planPath; writeFileSync(outPath, JSON.stringify(result.plan, null, 1));
-    return { schema: 'openmotion.pro-patch-segment.v1', planPath: outPath, revision: result.plan.revision, changedClipIds: result.changedClipIds, changedRange: result.changedRange,
-      rerender: result.rerender, splice: result.changedClipIds.length ? 'Re-render only clips overlapping changedRange and splice them into the existing mp4 (no full recompute).' : 'No clips in range.' };
-  }
-  throw new Error('Unknown tool: ' + name);
+    const outPath = args.outPath || args.planPath;
+    const workDir = args.workDir || path.join(path.dirname(outPath), 'work');
+    if (args.render === false) { const r = patchSegment(plan, patch); writeFileSync(outPath, JSON.stringify(r.plan, null, 1)); return { schema: 'openmotion.pro-patch-segment.v1', planPath: outPath, revision: r.plan.revision, changedClipIds: r.changedClipIds, changedRange: r.changedRange, rerender: r.rerender }; }
+    const result = await splicePatchedSegment(plan, patch, { workDir, width: args.width ?? 1280, fps: args.fps ?? plan.fps ?? 30, matting: args.matting ?? 'auto', style: args.style ?? 'default', audio: args.audio ?? null, maxHeal: args.maxHeal ?? 3 });
+    writeFileSync(outPath, JSON.stringify(result.plan, null, 1));
+    return { schema: 'openmotion.pro-patch-segment.v1', planPath: outPath, revision: result.plan.revision, changedClipIds: result.changedClipIds, video: result.video, elapsedMs: result.elapsedMs, renderedClipIds: result.renderedClipIds ?? [], cachedClipIds: result.cachedClipIds ?? [], rerender: 'segment-only' };
+  }  throw new Error('Unknown tool: ' + name);
 }
 
 async function serveStdio() {
@@ -118,4 +112,5 @@ async function serveStdio() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) serveStdio().catch(error => { console.error('PRO_MCP_ERROR: ' + error.message); process.exitCode = 1; });
+
 

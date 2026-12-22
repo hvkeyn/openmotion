@@ -545,3 +545,20 @@ background is a separately blurred clean plate with no cyan veil. The old `pro-d
   openmotion-pro has no `--timeline/--custom-bg/--mid-texture/--rim` flags yet, so per-clip presets/customBg/mid/rim are not applied
   in an actual multiclip run; no real multiclip E2E or patch-splice video was produced; the three pro tools are still only in the
   standalone stdio `pro-mcp.mjs` and not exposed through the main cloud `shared/phase1-tools.ts` dispatcher.
+
+## Stage 14.6: per-clip pro flags + default GPU clip executor (partial)
+
+- `openmotion-pro.mjs` new flags/config: `--start`, `--duration` (FFmpeg slice of source before all steps), `--preset <name>`
+  (forces one preset over the whole timeline), `--custom-bg <imageOrVideo>` (first frame for video, copied into site, fed to
+  `setTexture(0)` instead of the matting background), `--mid-texture <imageOrVideo>` (`ProCompositor.setMidGround`),
+  `--rim <float>` (foreground rim light override). These are in the generated scene HTML constants (`CUSTOM_BG`, `MID_TEX`,
+  `RIM_INTENSITY`) and in `baseSig` cache key. Smoke test passed mechanically on 640x360/1 s (customBg shown, mid overlay applied).
+- `pro-montage.mjs`: `defaultRenderClip(clip, opts)` runs `openmotion-pro.mjs` per clip with its `sourceStart..sourceEnd`,
+  preset, speed (RIFE auto/off + slowmoFactor), customBg, midTexture and rim; `renderMontagePlan` now defaults to it and accepts
+  `maxHeal`. `pro-mcp.mjs`: `openmotion_pro_build_prototype` now calls `renderMontagePlan` (all clips, workDir `<outDir>/work`,
+  audio mux), `openmotion_pro_patch_segment` calls `splicePatchedSegment` and returns the rebuilt video + elapsedMs
+  (with `render:false` it only patches the plan JSON). Tests updated (`render:false` path).
+- **Not done in this step**: no real 2–3-clip 1280x720 E2E (the 1 s 640x360 smoke test with customBg/mid ran but QA was 0/8 PASS
+  with `--matting none --max-heal 1`); no patch-splice video test; the three tools are still absent from the main cloud
+  `shared/phase1-tools.ts` / `tool-dispatcher.ts` `tools/list` (still only local `pro-mcp.mjs`); `typecheck:studio` /
+  `build:studio` not re-run after these non-studio changes.

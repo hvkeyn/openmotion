@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** openmotion-pro.mjs — one-command end-to-end ProCompositor pipeline.
+/** openmotion-pro.mjs вЂ” one-command end-to-end ProCompositor pipeline.
  * audio analysis -> layer matting (optional) -> preset timeline -> WebGL2 render -> pro-QA -> self-heal -> audio mux.
  * CLI: node openmotion-pro.mjs --video <clip.mp4> [--audio <track>] --out <result.mp4> [--fps 30] [--width 1280]
  *        [--matting auto|none] [--max-heal 3] [--work-dir <dir>] [--model isnet-anime] [--check-deps] [--dry-run] */
@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { decodeAudio, analyzeAudio, buildAudioTimeline } from './pro-audio.mjs';
 import { auditFrames } from './pro-qa.mjs';
 import { renderWithSelfHealing } from './pro-healer.mjs';
-import { resolveTimelineAt, applyStyleToTimeline, PRO_STYLES } from './pro-presets.mjs';
+import { resolveTimelineAt, applyStyleToTimeline, PRO_STYLES, PRO_PRESETS } from './pro-presets.mjs';
 import { retimeWithRife, rifeCacheSignature, defaultRifePaths } from './rife-velocity.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -37,7 +37,7 @@ export function resolveRenderTempDir(workDir, { minFreeGB = 5, tmpdirPath = tmpd
 
 export function parseProArgs(argv) {
   const out = { video: null, audio: null, out: null, fps: 30, width: 1280, matting: 'auto', maxHeal: 3, workDir: null,
-    model: null, python: null, rife: null, style: 'default', velocity: 'off', slowmoFactor: 0.3, checkDeps: false, dryRun: false, json: false, noCache: false };
+    model: null, python: null, rife: null, style: 'default', velocity: 'off', slowmoFactor: 0.3, start: null, duration: null, preset: null, customBg: null, midTexture: null, rim: null, checkDeps: false, dryRun: false, json: false, noCache: false };
   const map = { '--video': 'video', '--audio': 'audio', '--out': 'out', '--work-dir': 'workDir', '--model': 'model', '--python': 'python', '--rife': 'rife' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -52,6 +52,12 @@ export function parseProArgs(argv) {
     else if (a === '--style') out.style = argv[++i];
     else if (a === '--velocity') out.velocity = argv[++i];
     else if (a === '--slowmo-factor') out.slowmoFactor = Number(argv[++i]);
+    else if (a === '--start') out.start = Number(argv[++i]);
+    else if (a === '--duration') out.duration = Number(argv[++i]);
+    else if (a === '--preset') out.preset = argv[++i];
+    else if (a === '--custom-bg') out.customBg = argv[++i];
+    else if (a === '--mid-texture') out.midTexture = argv[++i];
+    else if (a === '--rim') out.rim = Number(argv[++i]);
     else if (map[a]) out[map[a]] = argv[++i];
     else if (a.startsWith('--')) throw new Error('Unknown flag: ' + a);
   }
@@ -59,6 +65,10 @@ export function parseProArgs(argv) {
   if (!PRO_STYLES.includes(out.style)) throw new Error('--style must be one of ' + PRO_STYLES.join('|'));
   if (!['auto', 'off'].includes(out.velocity)) throw new Error('--velocity must be auto or off');
   if (!(out.slowmoFactor > 0.05 && out.slowmoFactor <= 1)) throw new Error('--slowmo-factor must be in (0.05, 1]');
+  if (out.start !== null && (!Number.isFinite(out.start) || out.start < 0)) throw new Error('--start must be >= 0');
+  if (out.duration !== null && (!Number.isFinite(out.duration) || out.duration <= 0)) throw new Error('--duration must be > 0');
+  if (out.preset !== null && !Object.prototype.hasOwnProperty.call(PRO_PRESETS, out.preset)) throw new Error('--preset must be one of ' + Object.keys(PRO_PRESETS).join('|'));
+  if (out.rim !== null && (!Number.isFinite(out.rim) || out.rim < 0)) throw new Error('--rim must be >= 0');
   if (!Number.isFinite(out.fps) || out.fps <= 0) throw new Error('--fps must be a positive number');
   if (!Number.isFinite(out.width) || out.width < 64) throw new Error('--width must be >= 64');
   if (!Number.isInteger(out.maxHeal) || out.maxHeal < 1 || out.maxHeal > 10) throw new Error('--max-heal must be an integer 1..10');
@@ -72,6 +82,8 @@ export function buildRunConfig(args) {
   return { schema: PRO_RUN_SCHEMA, video, audio, out, workDir, fps: args.fps ?? 30, width: args.width ?? 1280,
     matting: args.matting ?? 'auto', maxHeal: args.maxHeal ?? 3, model: args.model || 'auto', style: args.style || 'default',
     velocity: args.velocity || 'off', slowmoFactor: args.slowmoFactor ?? 0.3,
+    start: args.start ?? null, duration: args.duration ?? null, preset: args.preset ?? null,
+    customBg: args.customBg ? path.resolve(args.customBg) : null, midTexture: args.midTexture ? path.resolve(args.midTexture) : null, rim: args.rim ?? null,
     dryRun: Boolean(args.dryRun), noCache: Boolean(args.noCache) };
 }
 
@@ -128,7 +140,7 @@ export function checkDeps({ python, ffmpeg, ffprobe, rife } = {}) {
   if (py) { const t = spawnSync(py, ['-c', 'import importlib.util as u; print(bool(u.find_spec("rembg")))'], { encoding: 'utf8', windowsHide: true });
     rembgok = (t.stdout || '').trim() === 'True'; rembgdetail = rembgok ? 'rembg installed (first run downloads isnet-anime.onnx)' : 'not installed'; }
   checks.push({ name: 'rembg (isnet-anime)', ok: rembgok, detail: rembgdetail,
-    install: 'python -m pip install "rembg[cpu]" onnxruntime pillow   →   then use --model isnet-anime (first call downloads ~176 MB into ~/.u2net)' });
+    install: 'python -m pip install "rembg[cpu]" onnxruntime pillow   в†’   then use --model isnet-anime (first call downloads ~176 MB into ~/.u2net)' });
   const rifeDefaults = defaultRifePaths();
   const rifeBin = rife || process.env.RIFE_BIN || rifeDefaults.exe;
   const rifeModel = process.env.RIFE_MODEL || rifeDefaults.model;
@@ -142,7 +154,7 @@ export function checkDeps({ python, ffmpeg, ffprobe, rife } = {}) {
   return { ready: core, checks };
 }
 
-function buildSceneHtml({ timeline, overrides, fps, frames, width, height, duration, hasMatting }) {
+function buildSceneHtml({ timeline, overrides, fps, frames, width, height, duration, hasMatting, customBg = null, midTexture = null, rimIntensity = null }) {
   const L = [];
   L.push('<!doctype html>', '<html lang="en"><head><meta charset="UTF-8"><title>OpenMotion Pro scene</title>',
     '<style>html,body{margin:0;width:' + width + 'px;height:' + height + 'px;overflow:hidden;background:#000}#stage{position:absolute;inset:0;width:' + width + 'px;height:' + height + 'px}canvas{width:' + width + 'px;height:' + height + 'px;display:block}</style>',
@@ -156,17 +168,23 @@ function buildSceneHtml({ timeline, overrides, fps, frames, width, height, durat
     'const OVERRIDES = ' + JSON.stringify(overrides || {}) + ';',
     'const HAS_MATTING = ' + (hasMatting ? 'true' : 'false') + ';',
     'const FPS = ' + fps + ', N = ' + frames + ', W = ' + width + ', H = ' + height + ';',
+    'const CUSTOM_BG = ' + JSON.stringify(customBg) + ';',
+    'const MID_TEX = ' + JSON.stringify(midTexture) + ';',
+    'const RIM_INTENSITY = ' + JSON.stringify(rimIntensity) + ';',
     "const canvas = document.getElementById('gl');",
     'const load = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });',
     "const pad = i => String(i).padStart(4, '0');",
     'const fgs = HAS_MATTING ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'fg/frame-\' + pad(i + 1) + \'.png\'))) : null;',
     'const bgs = HAS_MATTING ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'bg/frame-\' + pad(i + 1) + \'.jpg\'))) : null;',
     'const srcs = HAS_MATTING ? null : await Promise.all(Array.from({ length: N }, (_, i) => load(\'frames/frame-\' + pad(i + 1) + \'.jpg\')));',
+    'const customBgImg = CUSTOM_BG ? await load(CUSTOM_BG) : null;',
+    'const midImg = MID_TEX ? await load(MID_TEX) : null;',
     'const comp = new ProCompositor(canvas);',
-    'if (HAS_MATTING) { comp.setTexture(0, bgs[0]); comp.setTexture(1, bgs[0]); comp.setForeground(fgs[0]); } else { comp.setTexture(0, srcs[0]); comp.setTexture(1, srcs[0]); }',
+    'if (midImg) comp.setMidGround(midImg);',
+    'if (HAS_MATTING) { comp.setTexture(0, customBgImg ?? bgs[0]); comp.setTexture(1, customBgImg ?? bgs[0]); comp.setForeground(fgs[0]); } else { comp.setTexture(0, customBgImg ?? srcs[0]); comp.setTexture(1, customBgImg ?? srcs[0]); }',
     'function renderAt(t) {',
     '  const i = Math.min(N - 1, Math.floor(t * FPS + 1e-6));',
-    '  if (HAS_MATTING) { comp.setTexture(0, bgs[i]); comp.setTexture(1, bgs[i]); comp.setForeground(fgs[i]); } else { comp.setTexture(0, srcs[i]); comp.setTexture(1, srcs[i]); }',
+    '  if (HAS_MATTING) { comp.setTexture(0, customBgImg ?? bgs[i]); comp.setTexture(1, customBgImg ?? bgs[i]); comp.setForeground(fgs[i]); } else { comp.setTexture(0, customBgImg ?? srcs[i]); comp.setTexture(1, customBgImg ?? srcs[i]); }',
     '  const seg = resolveTimelineAt(TIMELINE, t);',
     '  const preset = PRO_PRESETS[seg.preset] ? seg.preset : \'parallax25D\';',
     '  const p = clamp01((t - seg.start) / Math.max(0.05, seg.end - seg.start));',
@@ -175,6 +193,7 @@ function buildSceneHtml({ timeline, overrides, fps, frames, width, height, durat
     '  if (preset === \'hardImpact\') { o.shakeX *= k; o.shakeY *= k; o.rotate *= k; o.chroma *= k; o.distort *= k; }',
     '  if (HAS_MATTING) { o.dofFocusDistance = o.dofFocusDistance ?? 0.25; o.dofBlurRadius = Math.max(o.dofBlurRadius ?? 0, 10); o.dofAperture = Math.max(o.dofAperture ?? 0, 7); o.dofBgDepth = 1; }',
     '  else { o.dofFocusDistance = 0; o.dofBlurRadius = 0; o.dofAperture = 0; }',
+    '  if (RIM_INTENSITY !== null) o.rimIntensity = RIM_INTENSITY; else if (HAS_MATTING) o.rimIntensity = o.rimIntensity ?? 0.3;',
     '  comp.render({ time: t, mix: HAS_MATTING ? 0 : 1, ...o });',
     '}',
     'window.__timelines = window.__timelines || {};',
@@ -215,13 +234,25 @@ async function qaVideo({ workDir, video, timeline, fps, frames, hasMatting, widt
 
 export async function runPipeline(config) {
   for (const f of [config.video, config.audio].filter(Boolean)) if (!existsSync(f)) throw new Error('Input not found: ' + f);
-  const { video, out, workDir, fps, width, matting, maxHeal } = config;
+  let { video } = config;
+  const { out, workDir, fps, width, matting, maxHeal } = config;
   const ffmpeg = process.env.HYPERFRAMES_FFMPEG_PATH || 'ffmpeg';
   const ffprobe = process.env.HYPERFRAMES_FFPROBE_PATH || 'ffprobe';
   const python = findPython(config.python);
   const siteDir = path.join(workDir, 'site'), metaDir = path.join(siteDir, 'pro');
   mkdirSync(metaDir, { recursive: true });
   const renderTemp = resolveRenderTempDir(workDir);
+  if (config.start !== null && config.start !== undefined || config.duration !== null && config.duration !== undefined) {
+    const sliceDir = path.join(workDir, 'input'); mkdirSync(sliceDir, { recursive: true });
+    const slicePath = path.join(sliceDir, 'slice-' + String(config.start ?? 0) + '-' + String(config.duration ?? 'end') + '.mp4');
+    if (!existsSync(slicePath)) {
+      const sliceArgs = ['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(config.start ?? 0)];
+      if (config.duration) sliceArgs.push('-t', String(config.duration));
+      sliceArgs.push('-i', video, '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', slicePath);
+      const sr = spawnSync(ffmpeg, sliceArgs, { encoding: 'utf8' }); if (sr.status !== 0) throw new Error('clip slice failed: ' + String(sr.stderr).slice(0, 200));
+    }
+    video = slicePath;
+  }
   for (const file of ['pro-math.mjs', 'pro-compositor.mjs', 'pro-presets.mjs', 'pro-effects.mjs', 'pro-audio.mjs', 'pro-qa.mjs', 'pro-healer.mjs']) copyFileSync(path.join(HERE, file), path.join(metaDir, file));
   copyFileSync(path.join(REPO, 'node_modules/gsap/dist/gsap.min.js'), path.join(metaDir, 'gsap.min.js'));
   const cli = process.env.HYPERFRAMES_CLI || path.join(REPO, 'node_modules/hyperframes/bin/hyperframes.mjs');
@@ -250,7 +281,7 @@ export async function runPipeline(config) {
     }
     videoForLayers = path.join(rifeDir, 'retimed.mp4');
   }
-  const baseSig = sha([fileSig(videoForLayers), fps, width, matting, config.model || 'auto', config.velocity || 'off', config.style || 'default'].join('|'));
+  const baseSig = sha([fileSig(videoForLayers), fps, width, matting, config.model || 'auto', config.velocity || 'off', config.style || 'default', fileSig(config.customBg || ''), fileSig(config.midTexture || ''), config.rim ?? '', config.preset ?? ''].join('|'));
 
   let layers = null, W, H, frames;
   if (matting === 'auto') {
@@ -290,13 +321,18 @@ export async function runPipeline(config) {
   const trimmed = (timelineData.timeline ?? []).filter(e => e.start < duration - 0.01).map(e => ({ ...e, end: Math.min(e.end, duration) })).filter(e => e.end - e.start > 0.02);
   let timeline = fillTimelineGaps(trimmed, duration);
   if ((config.style || 'default') !== 'default') timeline = applyStyleToTimeline(timeline, config.style);
+  if (config.preset) timeline = timeline.map(e => ({ ...e, preset: config.preset }));
   writeFileSync(path.join(workDir, 'audio-timeline-trimmed.json'), JSON.stringify(timeline, null, 1));
 
+  const assetCopy = (src, base) => { if (!src) return null; if (!existsSync(src)) throw new Error('asset not found: ' + src);
+    let file = src, ext = path.extname(src).toLowerCase(); if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) { file = path.join(workDir, 'input', base + '.jpg'); if (!existsSync(file)) { const ar = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', src, '-frames:v', '1', '-q:v', '2', file], { encoding: 'utf8' }); if (ar.status !== 0) throw new Error('asset decode failed: ' + src); } ext = '.jpg'; }
+    const dest = path.join(metaDir, base + ext); copyFileSync(file, dest); return 'pro/' + base + ext; };
+  const customBgRel = assetCopy(config.customBg, 'customBg'); const midRel = assetCopy(config.midTexture, 'midTexture');
   const history = [];
   const result = await renderWithSelfHealing({ maxIterations: maxHeal, initialOverrides: {}, onIteration: entry => {
       history.push(entry); writeFileSync(path.join(workDir, 'heal-history.json'), JSON.stringify(history, null, 1)); },
     render: (overrides, iteration) => {
-      writeFileSync(path.join(siteDir, 'index.html'), buildSceneHtml({ timeline, overrides, fps, frames, width: W, height: H, duration, hasMatting: matting === 'auto' }));
+      writeFileSync(path.join(siteDir, 'index.html'), buildSceneHtml({ timeline, overrides, fps, frames, width: W, height: H, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null }));
       writeFileSync(path.join(siteDir, 'meta.json'), JSON.stringify({ id: 'openmotion-pro', title: 'OpenMotion Pro' }));
       writeFileSync(path.join(siteDir, 'hyperframes.json'), JSON.stringify({ fps, width: W, height: H }, null, 2));
       const renderDir = path.join(workDir, 'renders'); mkdirSync(renderDir, { recursive: true });
@@ -321,7 +357,7 @@ export async function runPipeline(config) {
   const presetCounts = timeline.reduce((m, e) => ((m[e.preset] = (m[e.preset] ?? 0) + 1), m), {});
   const manifest = { schema: PRO_RUN_SCHEMA, createdAt: new Date().toISOString(),
     input: { video, audio: audioSource, audioSource: audioSource ? (config.audio ? 'file' : 'video-track') : 'none' },
-    config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto' },
+    config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null },
     timeline: { path: 'audio-timeline.json', trimmedPath: 'audio-timeline-trimmed.json', default: Boolean(timelineData.default), entries: timeline.length, presetCounts },
     matting: layers ? { manifest: 'matting/layers-manifest.json', backend: layers.backend, alphaMean: layers.alphaMean } : null,
     qa: { reportPath: 'qa/qa-report.json', finalReportPath: 'qa-report-final.json', summary: result.report?.summary ?? null,
@@ -354,3 +390,4 @@ async function main() {
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
   main().catch(error => { console.error('OPENMOTION_PRO_ERROR: ' + error.message); process.exitCode = 1; });
 }
+

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** pro-montage.mjs — multi-clip montage planner: scene cuts (FFmpeg scene filter) + motion ranking,
+/** pro-montage.mjs вЂ” multi-clip montage planner: scene cuts (FFmpeg scene filter) + motion ranking,
  * beat/section-aware slotting, declarative openmotion.montage-plan.v1 and point edits (patchSegment). */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -182,13 +182,12 @@ export function buildConcatArgs(segmentFiles, listFile, outFile, audio, { fps = 
 }
 
 /** Render every clip via the injected renderClip callback, caching by segmentSignature. Then concat + mux. */
-export async function renderMontagePlan(plan, { workDir, width = 1280, height = 720, fps = plan.fps ?? 30, matting = 'auto', style = 'default', audio = null, renderClip, concat, ffmpeg = process.env.HYPERFRAMES_FFMPEG_PATH || 'ffmpeg', force = false } = {}) {
-  if (typeof renderClip !== 'function') throw new Error('renderClip callback is required (see openmotion-pro --timeline/--custom-bg/--mid-texture)');
+export async function renderMontagePlan(plan, { workDir, width = 1280, height = 720, fps = plan.fps ?? 30, matting = 'auto', style = 'default', audio = null, renderClip = defaultRenderClip, concat, maxHeal = 3, ffmpeg = process.env.HYPERFRAMES_FFMPEG_PATH || 'ffmpeg', force = false } = {}) {
   const segments = path.join(workDir, 'segments'); __mkdir(segments, { recursive: true });
   const files = []; const rendered = [], cached = [];
   for (const clip of plan.clips) {
     const sig = segmentSignature(clip, { width, fps, matting, style }); const file = segmentFile(workDir, clip, sig);
-    if (!force && existsSync(file)) cached.push(clip.id); else { await renderClip(clip, { file, sig, workDir, width, height, fps, matting, style }); rendered.push(clip.id); }
+    if (!force && existsSync(file)) cached.push(clip.id); else { await renderClip(clip, { file, sig, workDir, width, height, fps, matting, style, maxHeal }); rendered.push(clip.id); }
     files.push(file);
   }
   const outFile = path.join(workDir, 'prototype.mp4'), listFile = path.join(workDir, 'concat-list.txt');
@@ -203,4 +202,22 @@ export async function splicePatchedSegment(plan, patch, options) {
   const render = await renderMontagePlan(result.plan, { ...options, workDir: options.workDir, forceSegments: undefined });
   const allIds = new Set(result.plan.clips.map(c => c.id));
   return { plan: result.plan, changedClipIds: result.changedClipIds, renderedClipIds: render.renderedClipIds, cachedClipIds: render.cachedClipIds, video: render.video, elapsedMs: Date.now() - started };
+}
+
+/** Default GPU executor: one openmotion-pro run per clip with its own range/preset/speed/background/mid/rim. */
+export async function defaultRenderClip(clip, opts = {}) {
+  const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), 'openmotion-pro.mjs');
+  const args = [cli, '--video', clip.source, '--out', opts.file, '--fps', String(opts.fps ?? 30), '--width', String(opts.width ?? 1280),
+    '--matting', opts.matting ?? 'auto', '--style', opts.style ?? 'default', '--max-heal', String(opts.maxHeal ?? 3),
+    '--work-dir', path.join(opts.workDir, 'clip-work', clip.id)];
+  if (clip.sourceStart !== undefined && clip.sourceStart !== null) args.push('--start', String(clip.sourceStart));
+  if (clip.sourceEnd !== undefined && clip.sourceEnd !== null) args.push('--duration', String(clip.sourceEnd - clip.sourceStart));
+  if (clip.preset) args.push('--preset', clip.preset);
+  if (clip.speed?.mode === 'auto') args.push('--velocity', 'auto', '--slowmo-factor', String(clip.speed.slowmoFactor ?? 0.3)); else args.push('--velocity', 'off');
+  if (clip.effects?.rimIntensity !== undefined && clip.effects?.rimIntensity !== null) args.push('--rim', String(clip.effects.rimIntensity));
+  if (clip.background?.mode === 'custom' && clip.background.asset) args.push('--custom-bg', clip.background.asset);
+  if (clip.effects?.midTexture) args.push('--mid-texture', clip.effects.midTexture);
+  const r = spawnSync(process.execPath, args, { stdio: 'inherit' });
+  if (r.status !== 0) throw new Error('defaultRenderClip failed for ' + clip.id + ' (exit ' + r.status + ')');
+  return opts.file;
 }
