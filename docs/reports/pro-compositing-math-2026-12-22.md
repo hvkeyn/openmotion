@@ -577,3 +577,26 @@ background is a separately blurred clean plate with no cyan veil. The old `pro-d
   `buildElapsedMs`/`patchElapsedMs`, ffprobe duration/audio check) was not executed; `typecheck:studio` / `build:studio`
   not re-run in this step. Main dispatcher now exposes the tools but no end-to-end `tools/call` through the cloud server
   was exercised (only registry visibility).
+
+## Stage 14.7 live E2E through the main MCP dispatcher
+
+Artifacts in `H:\PROJECTS\_research\pro-demo\montage-e2e\` (all 1280x720, 4.5 s): `src-720-45.mp4`, `audio45.wav`,
+`custom-bg.png` (neon grid gradient), `mid-particles.png` (RGBA bokeh), `montage-plan.json`, `montage-proto.mp4`,
+`montage-patched.mp4`, `patched-clip2.png`, `e2e-result.json`.
+
+- `e2e-dispatch.mjs` instantiates the real `McpToolDispatcher` (`src/mcp/tool-dispatcher.ts`) with a local editor auth context and
+  calls the three pro tools through `dispatch` (response is double-wrapped by the dispatcher's text content, unwrapped in the script).
+- **A** `openmotion_pro_analyze_media` (video + 4.5 s audio): duration 4.5 s, cuts [0.133,0.167,0.767,1.733,3.733], 4 scenes with real
+  motion scores → recommended plan. (Fixed `detectScenes` duration: ffprobe, not ffmpeg `-show_entries`.)
+- **B** `openmotion_pro_build_prototype` {width 1280, matting auto, maxHeal 3}: renders 3 clips (clip-001 smoothFlow 0-1.5 s,
+  clip-002 parallax25D 1.5-3.0 s with customBg/mid-particles/rim 0.45, clip-003 hardImpact 3.0-4.5 s) via `defaultRenderClip`
+  → openmotion-pro (isnet-anime CUDA, QA self-heal per clip) → concat + AAC. **buildElapsedMs = 332817** (332.8 s),
+  renderedClipIds [clip-001, clip-002, clip-003]. Saved `montage-proto.mp4` (6.65 MB).
+- **C** `openmotion_pro_patch_segment` {from 1.5, to 3.0, preset cyberpunkChromatic, rimIntensity 0.65}: **only clip-002**
+  re-rendered; clip-001 and clip-003 came from `work/segments` cache. **patchElapsedMs = 202243** (202.2 s),
+  renderedClipIds [clip-002], cachedClipIds [clip-001, clip-003]. Rebuilt `montage-patched.mp4` (7.39 MB).
+- ffprobe `montage-patched.mp4`: h264 1280x720, aac audio, duration 4.500000 s, size 7,387,165 bytes. Frame at 2.2 s
+  (`patched-clip2.png`) visually shows the cut-out characters on the new neon grid background with bright bokeh particles and rim.
+- Limits: patch time is only 1.6x faster than the build (1 of 3 clips re-rendered; the patched clip itself is heavy: matting + heal);
+  no new automated `tools/call` integration test through the dispatcher was added (the live E2E script in the research folder is the
+  evidence); `typecheck:studio` / `build:studio` were not re-run after this JS/docs-only change.

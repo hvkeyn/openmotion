@@ -28,7 +28,8 @@ export function parseSceneTimes(stderr) {
 
 /** Run FFmpeg scene detection for one video. Returns [{start,end}]. */
 export function detectScenes(video, { ffmpeg = process.env.HYPERFRAMES_FFMPEG_PATH || 'ffmpeg', threshold = 0.28, duration } = {}) {
-  const durationSec = duration ?? Number(spawnSync(ffmpeg, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', video], { encoding: 'utf8' }).stdout.trim() || 0);
+  const ffprobe = process.env.HYPERFRAMES_FFPROBE_PATH || 'ffprobe';
+  const durationSec = duration ?? Number(spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', video], { encoding: 'utf8' }).stdout.trim() || 0);
   const probe = spawnSync(ffmpeg, ['-hide_banner', '-i', video, '-vf', `select='gt(scene,${threshold})',showinfo`, '-an', '-f', 'null', '-'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   const cuts = parseSceneTimes(probe.stderr);
   return { duration: Number(Number(durationSec).toFixed(3)), cuts, scenes: buildScenes(Number(durationSec), cuts) };
