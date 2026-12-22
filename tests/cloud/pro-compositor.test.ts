@@ -64,7 +64,13 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
       };
       comp.render({ ...base }); const plain = sample();
       comp.render({ ...base, wrapIntensity: 1 }); const wrapped = sample();
-      return { plain, wrapped };
+      // Mid-ground layer: magenta block behind the foreground, in front of the background.
+      const midCanvas = document.createElement('canvas'); midCanvas.width = W; midCanvas.height = H; const mc = midCanvas.getContext('2d')!;
+      mc.fillStyle = 'rgb(255,0,255)'; mc.fillRect(10, 10, 20, 20); // top-left background area
+      mc.fillStyle = 'rgb(0,255,255)'; mc.fillRect(72, 44, 16, 12); // overlaps the yellow FG box
+      comp.setMidGround(midCanvas);
+      comp.render({ ...base }); const withMid = sample();
+      return { plain, wrapped, withMid };
     });
 
     // 1) Orientation: the DOM top-left quadrant of the source must stay top-left after the WebGL pass.
@@ -78,6 +84,9 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
     // 3) Light Wrap after the fix: the interior stays sharp (no wash), nothing spills outside.
     assert.ok(near(rgb(result.wrapped.center), rgb(result.plain.center), 12), 'FG centre must not be washed by wrap: ' + result.wrapped.center + ' vs ' + result.plain.center);
     assert.ok(near(rgb(result.wrapped.outside), rgb(result.plain.outside), 12), 'wrap must not spill outside the silhouette: ' + result.wrapped.outside + ' vs ' + result.plain.outside);
+    // 4) Mid-ground layer sits in front of the background but behind the foreground.
+    assert.ok(result.withMid.topLeft[0] > 190 && result.withMid.topLeft[2] > 190 && result.withMid.topLeft[1] < 90, 'mid-ground magenta must cover background: ' + result.withMid.topLeft);
+    assert.ok(isYellow(result.withMid.center), 'foreground must stay above mid-ground: ' + result.withMid.center);
   } finally {
     if (browser) await browser.close();
     await new Promise<void>(resolve => server.close(() => resolve()));

@@ -506,3 +506,27 @@ RIFE auto: 90 -> 68 unique (22 duplicate frames), pool 269; isnet-anime CUDA; he
 (overrides parallax25D bloomIntensityMul .6123/threshold +.08/exposureMul .7904; hardImpact .45/+.08/.75).
 Frame at 00:02 (`e2e/fixed-at2.png`) visually verified: COUB watermark reads normally at bottom-right, characters are sharp,
 background is a separately blurred clean plate with no cyan veil. The old `pro-demo-rife.mp4` is kept as the broken reference.
+
+## Stage 14: layered drama (mid-ground + 2.5D + rim) and agent tooling (montage, MCP)
+
+- **ProCompositor layers**: `setMidGround(image)` (RGBA, slot 3) is composited after DOF background and **before** the foreground:
+  `base = mix(base, pow(mid.rgb,2.2), mid.a)`; `setBackground(image)` aliases `setTexture(0, image)` for customBg replacement.
+  Separate parallax controls: `bgParallaxScale` multiplies the background scene zoom, `fgScale` / `fgOffset` transform the FG texture
+  in both the alpha (wrap pyramid) and final composite. Rim light: `rimIntensity` / `rimTint` screened onto the same inner edge
+  band `fg.a * (1 - erodedAlpha)` as Light Wrap (never outside).
+- **Grain**: default render grain 0.008; presets: hardImpact/smoothFlow/softRomantic 0.008, neonAnime 0.012, parallax25D 0.012,
+  cyberpunkChromatic 0.015, vhsRetro keeps 0.085. `parallax25D` now returns `bgParallaxScale 0.93, fgScale 1.08, fgOffset [0,.012], rimIntensity .3`.
+- **pro-montage.mjs** (`openmotion.montage-plan.v1`): `detectScenes` (FFmpeg scene filter + `pts_time` parser), `motionScore`
+  (grey frame diff), `buildMontagePlan(audioTimeline, shots, {fps})` -> contiguous slots at timeline change points, fast presets split
+  into <=1.2 s chunks, calm shots for calm presets, ranked fast shots for fast presets, per clip declarative `speed/background/effects`
+  (customBg, midTexture, rimIntensity, grain). `patchSegment(plan,{from,to,preset,background,rimIntensity,effects,speed})` returns a new
+  plan (revision+1) plus `changedClipIds`, `changedRange`, `rerender:'segment-only'`.
+- **pro-mcp.mjs**: local stdio MCP (JSON-RPC newline) with `openmotion_pro_analyze_media`, `openmotion_pro_build_prototype`,
+  `openmotion_pro_patch_segment`; `initialize`/`tools/list`/`tools/call` tested. SKILL.md has the step-by-step agent protocol.
+- **Tests**: `pro-montage.test.ts` 6 pass — scenes/parser, motion ranking, beat-aware plan fields + customBg/midTexture, patchSegment
+  only overlapping clips, MCP catalogue + patch via tool, stdio initialize/tools/list. `pro-compositor.test.ts` extended: mid-ground
+  magenta covers background while yellow FG stays on top (WebGL). typecheck:cloud / npm run check pass.
+- **Known limits**: the pro tools are a standalone local stdio MCP server (`pro-mcp.mjs`), not added to the cloud phase-one
+  `shared/phase1-tools.ts` dispatcher; `openmotion_pro_build_prototype` renders a single-clip prototype from the plan's first source
+  (multi-clip frame assembly and automatic splice are described by the plan/patch API but not a rendered multi-clip E2E yet);
+  the segment re-render hook returns changed clips + splice instructions only.

@@ -89,3 +89,37 @@ Reply briefly in the user's language. Give the `previewUrl` returned by `openmot
 ## 8. Follow-up requests
 
 Apply follow-ups to the same project with the shared edit workflow. Use §6 for export and review scope, and validate requested changes over their affected intervals and dependencies. Never start over. `openmotion_list_versions` and `openmotion_restore_version` bring back an earlier version as a new one. When the user is unhappy without saying why ("not satisfied", "第一版不太满意"), ask at most three multiple-choice questions in one batch, for example: follow the reference's story or tell our own; which feature is the hero; size and duration. Offer "you decide" as an option. Then revise the existing project.
+
+## OpenMotion Pro engine — layer drama and agent protocol (local GPU)
+
+The Pro engine lives in `assets/effects/pro/` (WebGL2 ProCompositor, presets, QA/healer, RIFE, matting, montage, MCP).
+
+### Layered look (ProCompositor)
+- Order: background (A/B, DOF) -> mid-ground RGBA (`setMidGround`) -> foreground cut-out (`setForeground`, alpha) -> rim light + Light Wrap
+  (`fg.a * (1 - erodedAlpha)` only, never full-frame) -> bloom + S-curve grade.
+- Parallax controls: `bgParallaxScale`, `fgScale`, `fgOffset`, `rimIntensity`, `rimTint`; replace the background asset behind a matte
+  with `setBackground(image)` (or `setTexture(0, image)`) for a clean customBg plate.
+- Grain is low by default (clean presets 0.008-0.015; only `vhsRetro` keeps ~0.085).
+
+### Multi-clip montage
+- `pro-montage.mjs`: FFmpeg scene detection (`detectScenes`/`parseSceneTimes`), motion ranking (`motionScore`),
+  `buildMontagePlan(audioTimeline, shots, options)` -> `openmotion.montage-plan.v1` (per clip: source/source range, timeline range,
+  preset, speed, background, effects, rim). Drop sections are cut into <=1.5 s action chunks at hardImpact peaks; breakdown uses calm
+  shots; optional custom backgrounds / mid-ground particles per shot.
+- `patchSegment(plan, {from,to,preset,background,rimIntensity,effects,speed})` edits only overlapping clips and returns
+  `changedClipIds`, `changedRange`, `rerender:'segment-only'` — re-render the slice and splice it into the finished MP4.
+
+### MCP tools (local stdio server: `node assets/effects/pro/pro-mcp.mjs`)
+- `openmotion_pro_analyze_media` — videos[] (paths or URLs) + optional audio → scene cuts, audio timeline, recommended plan.
+- `openmotion_pro_build_prototype` — planPath/plan + outDir → openmotion-pro run (matting, RIFE, QA self-heal) and manifest.
+- `openmotion_pro_patch_segment` — planPath + from/to + patch fields → updated plan + changed clips only.
+The cloud OpenMotion MCP keeps the project-scoped phase-one tools; this local companion is for machines with CUDA/Vulkan/RIFE
+(registered by pointing a stdio MCP client at the script above).
+
+### Agent protocol for a user request ("make an AMV from these links")
+1. Call `openmotion_pro_analyze_media` with every link + the audio track. Inspect `scenes`, `plan.clips`, `plan.presetCounts`.
+2. Adjust the returned plan (choose shots, custom backgrounds, rim, midTexture, preset/speed) and call
+   `openmotion_pro_build_prototype` (`width:1280`, `matting:'auto'`, `velocity:'auto'`). Read the manifest: QA summary, heal
+   iterations/overrides, matting provider.
+3. For follow-up notes call `openmotion_pro_patch_segment` on the exact time range, re-render only `changedClipIds`/`changedRange`
+   and splice. Re-run QA on the patched segment before delivering the final MP4.

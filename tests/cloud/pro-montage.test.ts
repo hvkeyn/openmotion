@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildScenes, parseSceneTimes, motionScore, buildMontagePlan, patchSegment, MONTAGE_SCHEMA } from '../../skills/openmotion-recreate/assets/effects/pro/pro-montage.mjs';
+import { PRO_MCP_TOOLS, callProTool } from '../../skills/openmotion-recreate/assets/effects/pro/pro-mcp.mjs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const timeline = [
+  { preset: 'smoothFlow', start: 0, end: 2, peak: 1, intensity: 0.6 },
+  { preset: 'hardImpact', start: 2, end: 3, peak: 2.5, intensity: 0.9 },
+  { preset: 'hardImpact', start: 3, end: 4, peak: 3.5, intensity: 0.8 },
+];
+const shots = [
+  { source: 'calm.mp4', start: 0, end: 8, score: 0.2, customBg: 'neon-city.jpg', mid: 'particles.png' },
+  { source: 'action.mp4', start: 0, end: 8, score: 0.9 },
+];
+
+test('scene builder and FFmpeg scene-time parser', () => {
+  assert.deepEqual(buildScenes(10, [2, 5, 5.1]), [{ start: 0, end: 2 }, { start: 2, end: 5 }, { start: 5, end: 10 }]);
+  const times = parseSceneTimes('frame=1 pts=1 pts_time:1.234\nframe=2 pts_time:4.5\n');
+  assert.deepEqual(times, [1.234, 4.5]);
+});
+
+test('motion score ranks fast action above calm shots', () => {
+  const w = 4, h = 4;
+  const calm = Array.from({ length: 8 }, () => new Uint8Array(16).fill(100));
+  const fast = Array.from({ length: 8 }, (_, i) => new Uint8Array(16).fill(i % 2 ? 0 : 255));
+  assert.equal(motionScore(calm, w, h, 30, 0, 8 / 30), 0);
+  assert.ok(motionScore(fast, w, h, 30, 0, 8 / 30) > 0.9);
+});
+
+test('montage plan is beat/section aware, declarative, and uses custom background + mid texture', () => {
+  const plan = buildMontagePlan({ timeline, duration: 4 }, shots, { fps: 30 });
+  assert.equal(plan.schema, MONTAGE_SCHEMA);
+  assert.ok(plan.clips.length >= 3, 'split into action chunks');
+  assert.equal(plan.clips[0].preset, 'smoothFlow');
+  const fast = plan.clips.filter((c: any) => c.preset === 'hardImpact');
+  assert.ok(fast.length >= 2 && fast.every((c: any) => c.timelineEnd - c.timelineStart <= 1.5 + 1e-6));
+  for (const clip of plan.clips) {
+    for (const key of ['id', 'source', 'sourceStart', 'sourceEnd', 'timelineStart', 'timelineEnd', 'preset', 'speed', 'background', 'effects']) assert.ok(clip[key] !== undefined, 'clip field ' + key);
+  }
+  assert.ok(plan.clips.some((c: any) => c.background.mode === 'custom' && c.background.asset === 'neon-city.jpg'));
+  assert.ok(plan.clips.some((c: any) => c.effects.midTexture === 'particles.png'));
+  assert.ok(plan.clips.some((c: any) => c.effects.rimIntensity > 0));
+  let cursor = 0; for (const c of plan.clips) { assert.ok(Math.abs(c.timelineStart - cursor) < 0.051, 'contiguous'); cursor = c.timelineEnd; }
+  assert.ok(Math.abs(cursor - 4) < 0.05);
+});
+
+test('patchSegment changes only overlapping clips and reports a segment-only re-render', () => {
+  const plan = buildMontagePlan({ timeline, duration: 4 }, shots, { fps: 30 });
+  const before = JSON.stringify(plan);
+  const result = patchSegment(plan, { from: 2.3, to: 3.2, preset: 'cyberpunkChromatic', background: 'neon-city.jpg', rimIntensity: 0.8 });
+  assert.equal(result.rerender, 'segment-only');
+  assert.ok(result.changedClipIds.length > 0);
+  const changed = result.plan.clips.filter((c: any) => result.changedClipIds.includes(c.id));
+  assert.ok(changed.every((c: any) => c.timelineStart < 3.2 && c.timelineEnd > 2.3));
+  assert.ok(changed.every((c: any) => c.preset === 'cyberpunkChromatic' && c.effects.rimIntensity === 0.8 && c.background.mode === 'custom'));
+  const untouched = result.plan.clips.filter((c: any) => !result.changedClipIds.includes(c.id));
+  assert.ok(untouched.every((c: any) => c.preset !== 'cyberpunkChromatic'));
+  assert.equal(JSON.stringify(plan), before, 'input plan is not mutated');
+  assert.equal(result.plan.revision, 2);
+  assert.equal(patchSegment(plan, { from: 8, to: 9 }).rerender, 'none');
+});
+
+test('MCP tool catalogue exposes the three pro tools and patch tool edits a plan file', async () => {
+  assert.deepEqual(PRO_MCP_TOOLS.map(t => t.name).sort(), ['openmotion_pro_analyze_media', 'openmotion_pro_build_prototype', 'openmotion_pro_patch_segment']);
+  for (const tool of PRO_MCP_TOOLS) assert.equal(tool.inputSchema.type, 'object');
+  const dir = mkdtempSync(path.join(tmpdir(), 'om-montage-'));
+  try {
+    const planPath = path.join(dir, 'montage-plan.json');
+    writeFileSync(planPath, JSON.stringify(buildMontagePlan({ timeline, duration: 4 }, shots, { fps: 30 }), null, 1));
+    const out = await callProTool('openmotion_pro_patch_segment', { planPath, from: 2.3, to: 3.2, preset: 'hardImpact', background: 'city.png', rimIntensity: 0.9, effects: { grain: 0.01 } });
+    assert.equal(out.rerender, 'segment-only');
+    assert.ok(out.changedClipIds.length > 0);
+    const saved = JSON.parse(readFileSync(planPath, 'utf8'));
+    assert.equal(saved.revision, 2);
+    assert.ok(saved.clips.filter((c: any) => out.changedClipIds.includes(c.id)).every((c: any) => c.background.asset === 'city.png' && c.effects.rimIntensity === 0.9));
+    await assert.rejects(() => callProTool('unknown_tool', {}));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('stdio MCP server answers initialize + tools/list', () => {
+  const cli = fileURLToPath(new URL('../../skills/openmotion-recreate/assets/effects/pro/pro-mcp.mjs', import.meta.url));
+  const input = [JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }), JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })].join('\n') + '\n';
+  const r = spawnSync(process.execPath, [cli], { input, encoding: 'utf8', timeout: 20000 });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(lines[0].result.serverInfo.name, 'openmotion-pro');
+  assert.ok(lines[1].result.tools.some((t: any) => t.name === 'openmotion_pro_patch_segment'));
+});

@@ -4,7 +4,7 @@
 import { EASES, shakeSample, clamp01 } from './pro-math.mjs';
 
 const wrapBase = { wrapSize: 0.02, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen' };
-const gradeBase = { contrast: 0.3, saturation: 1.06, vignette: 0.25, grain: 0.02 };
+const gradeBase = { contrast: 0.3, saturation: 1.06, vignette: 0.25, grain: 0.008 };
 
 /** Apply a heal override object without mutating the preset defaults. */
 export function applyPresetOverrides(options, o = {}) {
@@ -56,7 +56,7 @@ export const PRO_PRESETS = {
         zoom: 1 + 0.08 * glide, rotate: 0.15 * drift * 50, shakeX: 0, shakeY: 0,
         chroma: 0, distort: 0,
         bloomThreshold: 0.68, bloomKnee: 0.25, bloomRadius: 1, bloomIntensity: 0.2 + 0.08 * glide,
-        contrast: 0.22, saturation: 1.04, vignette: 0.2, grain: 0.015,
+        contrast: 0.22, saturation: 1.04, vignette: 0.2, grain: 0.008,
         ...wrapBase, wrapIntensity: 0.4, wrapSize: 0.022,
       }, overrides);
     },
@@ -70,7 +70,7 @@ export const PRO_PRESETS = {
       return applyPresetOverrides({
         zoom: 1.02 + 0.01 * pulse, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.003, distort: 0,
         bloomThreshold: 0.42, bloomKnee: 0.3, bloomRadius: 1.25, bloomIntensity: 0.45 + 0.15 * pulse,
-        contrast: 0.55, saturation: 1.28, vignette: 0.34, grain: 0.025,
+        contrast: 0.55, saturation: 1.28, vignette: 0.34, grain: 0.012,
         wrapSize: 0.03, wrapIntensity: 0.9, wrapTint: [0.6, 0.9, 1.0], wrapMode: 'screen',
       }, overrides);
     },
@@ -85,9 +85,10 @@ export const PRO_PRESETS = {
       return applyPresetOverrides({
         zoom: 1 + 0.12 * push, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0,
         bloomThreshold: 0.66, bloomKnee: 0.22, bloomRadius: 1, bloomIntensity: 0.25,
-        contrast: 0.32, saturation: 1.05, vignette: 0.3, grain: 0.04,
+        contrast: 0.32, saturation: 1.05, vignette: 0.3, grain: 0.012,
         ...wrapBase, wrapIntensity: 0.5, wrapSize: 0.026,
         dofFocusDistance: focus, dofBlurRadius: 14, dofAperture: 12, dofBgDepth: 1,
+        bgParallaxScale: 0.93, fgScale: 1.08, fgOffset: [0, 0.012], rimIntensity: 0.3,
       }, overrides);
     },
   },
@@ -117,7 +118,7 @@ export const PRO_PRESETS = {
         zoom: 1.02 + 0.05 * pulse, rotate: -0.8 * pulse, shakeX: 0.002 * pulse, shakeY: 0.001 * pulse,
         chroma: 0.018 * pulse, distort: -0.05 * pulse, chromaBleed: 0.0025,
         bloomThreshold: 0.4, bloomKnee: 0.16, bloomRadius: 1.25, bloomIntensity: 0.5 + 0.28 * pulse,
-        contrast: 0.5, saturation: 1.32, vignette: 0.3, grain: 0.025,
+        contrast: 0.5, saturation: 1.32, vignette: 0.3, grain: 0.015,
         wrapSize: 0.03, wrapIntensity: 0.85, wrapTint: [1.0, 0.28, 0.86], wrapMode: 'screen',
       }, overrides);
     },
@@ -131,7 +132,7 @@ export const PRO_PRESETS = {
       return applyPresetOverrides({
         zoom: 1 + 0.06 * glide, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0,
         bloomThreshold: 0.68, bloomKnee: 0.3, bloomRadius: 2.2, bloomIntensity: 0.25 + 0.08 * glide,
-        contrast: 0.18, saturation: 1.03, vignette: 0.22, grain: 0.015,
+        contrast: 0.18, saturation: 1.03, vignette: 0.22, grain: 0.008,
         wrapSize: 0.032, wrapIntensity: 0.7, wrapTint: [1.0, 0.82, 0.64], wrapMode: 'softlight',
         dofFocusDistance: 0.25, dofBlurRadius: 18, dofAperture: 14, dofBgDepth: 1, blackLift: 0.035,
       }, overrides);
@@ -159,4 +160,5 @@ export function resolveTimelineAt(timeline, t, fallback = { preset: 'parallax25D
 }
 
 export default PRO_PRESETS;
+
 

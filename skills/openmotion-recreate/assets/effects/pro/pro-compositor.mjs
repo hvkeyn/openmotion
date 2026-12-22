@@ -1,4 +1,4 @@
-/** OpenMotion ProCompositor (WebGL2).
+﻿/** OpenMotion ProCompositor (WebGL2).
  * Pipeline: scene (transition/camera/chroma/distortion + multi-sample motion blur) -> linear HDR
  * scene target -> dual-Kawase bloom (4 downsample 5-tap, 4 upsample 9-tap tent, threshold+knee)
  * -> final pass: light wrap for an RGBA foreground layer, S-curve, saturation, vignette, grain.
@@ -19,6 +19,7 @@ const SCENE_FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D uA, uB, uFg;
 uniform float uHasFg;
+uniform float uFgScale; uniform vec2 uFgOffset;
 uniform vec2 uResolution, uShake, uMbShake;
 uniform float uMix, uZoom, uRotate, uChroma, uDistort, uMbZoom, uMbRotate, uMbSamples;
 out vec4 outColor;
@@ -39,6 +40,7 @@ vec3 sceneAt(vec2 uv, float zoom, float rotate, vec2 shake) {
   vec2 p = sceneUv(uv, zoom, rotate, shake);
   return mix(sampleRgb(uA, p, ca), sampleRgb(uB, p, ca), uMix);
 }
+vec2 fgUv(vec2 uv) { return (uv - 0.5 - uFgOffset) / uFgScale + 0.5; }
 void main() {
   vec2 uv = gl_FragCoord.xy / uResolution;
   int count = int(uMbSamples + 0.5);
@@ -49,7 +51,7 @@ void main() {
     col += sceneAt(uv, uZoom - uMbZoom * (1.0 - f), uRotate - uMbRotate * (1.0 - f), uShake - uMbShake * (1.0 - f));
   }
   col /= float(count);
-  outColor = vec4(pow(max(col, 0.0), vec3(2.2)), uHasFg > 0.5 ? texture(uFg, uv).a : 0.0);
+  outColor = vec4(pow(max(col, 0.0), vec3(2.2)), uHasFg > 0.5 ? texture(uFg, fgUv(uv)).a : 0.0);
 }`;
 
 const DOWN_FRAG = `#version 300 es
@@ -87,11 +89,14 @@ void main() {
 
 const FINAL_FRAG = `#version 300 es
 precision highp float;
-uniform sampler2D uScene, uBloom, uFg, uWrapNarrow, uWrapWide;
+uniform sampler2D uScene, uBloom, uFg, uWrapNarrow, uWrapWide, uMid;
 uniform vec2 uResolution;
 uniform float uBloomIntensity, uHasFg, uWrapSize, uWrapIntensity, uWrapMode;
 uniform float uDofPx, uWrapMix, uExposure;
 uniform float uScanlineStrength, uScanlineCount, uChromaBleed, uRetroJitter, uVignetteWarmth, uBlackLift;
+uniform float uHasMid, uFgScale, uRimIntensity;
+uniform vec2 uFgOffset;
+uniform vec3 uRimTint;
 uniform vec3 uWrapTint;
 uniform float uContrast, uSaturation, uVignette, uGrain, uTime;
 out vec4 outColor;
@@ -104,6 +109,7 @@ vec3 softLight(vec3 a, vec3 b) {
 }
 vec3 rgb2yiq(vec3 c) { return vec3(dot(c, vec3(0.299, 0.587, 0.114)), dot(c, vec3(0.596, -0.274, -0.322)), dot(c, vec3(0.211, -0.523, 0.312))); }
 vec3 yiq2rgb(vec3 c) { return vec3(c.x + 0.956 * c.y + 0.621 * c.z, c.x - 0.272 * c.y - 0.647 * c.z, c.x - 1.106 * c.y + 1.703 * c.z); }
+vec2 fgUv(vec2 uv) { return (uv - 0.5 - uFgOffset) / uFgScale + 0.5; }
 void main() {
   vec2 uv = gl_FragCoord.xy / uResolution;
   if (uRetroJitter > 0.0) uv += vec2(sin(uTime * 137.3) * uRetroJitter, cos(uTime * 91.7) * uRetroJitter * 0.6);
@@ -120,9 +126,15 @@ void main() {
     }
     base = acc / 24.0;
   }
+  // Mid-ground layer: particles / light rays / transition flashes sit BEHIND the cut-out foreground
+  // but IN FRONT of the (DOF-blurred) background, before bloom and grade.
+  if (uHasMid > 0.5) {
+    vec4 m = texture(uMid, uv);
+    base = mix(base, pow(max(m.rgb, 0.0), vec3(2.2)), clamp(m.a, 0.0, 1.0));
+  }
   vec3 col = base + texture(uBloom, uv).rgb * uBloomIntensity;
   if (uHasFg > 0.5) {
-    vec4 f = texture(uFg, uv); float fa = clamp(f.a, 0.0, 1.0);
+    vec4 f = texture(uFg, fgUv(uv)); float fa = clamp(f.a, 0.0, 1.0);
     vec3 fg = pow(max(f.rgb, 0.0), vec3(2.2));
     // Multi-scale wrap: quarter-res (narrow) and eighth-res (wide) from the wrap pyramid.
     vec4 narrow = texture(uWrapNarrow, uv), wide = texture(uWrapWide, uv);
@@ -134,6 +146,8 @@ void main() {
     float edgeBand = fa * (1.0 - eroded);
     vec3 wrapLight = bgBlur * uWrapTint * uWrapIntensity * edgeBand;
     vec3 litFg = uWrapMode < 0.5 ? screenBlend(fg, wrapLight) : softLight(fg, wrapLight);
+    // Thin rim light on the same inner silhouette band (fg.a * (1 - erodedAlpha)).
+    litFg = screenBlend(litFg, uRimTint * uRimIntensity * edgeBand);
     // Foreground stays pixel-sharp and opaque by its own alpha; nothing is added outside it.
     col = mix(col, litFg, fa);
   }
@@ -245,6 +259,16 @@ export class ProCompositor {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
     this.hasForeground = true; return texture;
   }
+  /** Custom background replacement for the foreground cut-out (alias of setTexture(0, image)). */
+  setBackground(image) { return this.setTexture(0, image); }
+  /** Mid-ground RGBA layer: particles / light rays / transitions between background and foreground. */
+  setMidGround(image) {
+    const texture = this.upload(3); const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    this.hasMid = true; return texture;
+  }
 
   draw(programName) {
     const gl = this.gl, p = this.programs[programName];
@@ -261,10 +285,11 @@ export class ProCompositor {
     const gl = this.gl, canvas = this.canvas, w = canvas.width, h = canvas.height, U = this.uniforms;
     const { time = 0, mix = 0, zoom = 1, rotate = 0, shakeX = 0, shakeY = 0, chroma = 0, distort = 0,
       bloomThreshold = 0.66, bloomKnee = 0.18, bloomRadius = 1, bloomIntensity = 0.35,
-      contrast = 0.3, saturation = 1.05, vignette = 0.25, grain = 0.02,
+      contrast = 0.3, saturation = 1.05, vignette = 0.25, grain = 0.008,
       wrapSize = 0.02, wrapIntensity = 0.5, wrapTint = [1, 1, 1], wrapMode = 'screen', motionBlur = true, motionBlurSamples = 14,
       dofFocusDistance = 0, dofBlurRadius = 0, dofAperture = 0, dofBgDepth = 1, exposure = 1,
-      scanlineStrength = 0, scanlineCount = 240, chromaBleed = 0, retroJitter = 0, vignetteWarmth = 0, blackLift = 0 } = options;
+      scanlineStrength = 0, scanlineCount = 240, chromaBleed = 0, retroJitter = 0, vignetteWarmth = 0, blackLift = 0,
+      bgParallaxScale = 1, fgScale = 1, fgOffset = [0, 0], rimIntensity = 0, rimTint = [1, 0.92, 0.75] } = options;
     // Z-depth to defocus: pro-math.depthOfFieldPx(depth, focus, aperture), clamped to blurRadius px.
     const dofPx = dofBlurRadius > 0 && dofAperture > 0
       ? Math.min(dofBlurRadius, depthOfFieldPx(dofBgDepth, dofFocusDistance, dofAperture)) : 0;
@@ -286,9 +311,10 @@ export class ProCompositor {
     if (this.tex[2]) this.bind(2, this.tex[2], s.uFg);
     gl.uniform1f(s.uHasFg, this.hasForeground && this.tex[2] ? 1 : 0);
     gl.uniform2f(s.uResolution, w, h); gl.uniform2f(s.uShake, shakeX, shakeY);
-    gl.uniform1f(s.uMix, mix); gl.uniform1f(s.uZoom, zoom); gl.uniform1f(s.uRotate, rotate);
+    gl.uniform1f(s.uMix, mix); gl.uniform1f(s.uZoom, zoom * bgParallaxScale); gl.uniform1f(s.uRotate, rotate);
+    gl.uniform1f(s.uFgScale, fgScale); gl.uniform2f(s.uFgOffset, fgOffset[0], fgOffset[1]);
     gl.uniform1f(s.uChroma, chroma); gl.uniform1f(s.uDistort, distort);
-    gl.uniform1f(s.uMbZoom, delta.zoom ?? 0); gl.uniform1f(s.uMbRotate, delta.rotate ?? 0);
+    gl.uniform1f(s.uMbZoom, (delta.zoom ?? 0) * bgParallaxScale); gl.uniform1f(s.uMbRotate, delta.rotate ?? 0);
     gl.uniform2f(s.uMbShake, delta.shakeX ?? 0, delta.shakeY ?? 0); gl.uniform1f(s.uMbSamples, samples);
     this.draw('scene');
 
@@ -328,6 +354,10 @@ export class ProCompositor {
     this.setProgram('final'); const f = U.final;
     this.bind(0, this.scene.texture, f.uScene); this.bind(1, lower.texture, f.uBloom);
     if (this.tex[2]) this.bind(2, this.tex[2], f.uFg);
+    if (this.tex[3]) this.bind(5, this.tex[3], f.uMid);
+    gl.uniform1f(f.uHasMid, this.hasMid && this.tex[3] ? 1 : 0);
+    gl.uniform1f(f.uFgScale, fgScale); gl.uniform2f(f.uFgOffset, fgOffset[0], fgOffset[1]);
+    gl.uniform1f(f.uRimIntensity, rimIntensity); gl.uniform3f(f.uRimTint, rimTint[0], rimTint[1], rimTint[2]);
     this.bind(3, this.wrap[1].texture, f.uWrapNarrow); this.bind(4, this.wrap[2].texture, f.uWrapWide);
     gl.uniform2f(f.uResolution, w, h); gl.uniform1f(f.uBloomIntensity, bloomIntensity);
     gl.uniform1f(f.uHasFg, this.hasForeground && this.tex[2] ? 1 : 0);
@@ -344,3 +374,4 @@ export class ProCompositor {
   }
   setProgram(name) { this.gl.useProgram(this.programs[name]); }
 }
+
