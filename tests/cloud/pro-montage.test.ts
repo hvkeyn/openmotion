@@ -132,3 +132,24 @@ test('main MCP tools/list registry exposes the three pro tools', () => {
   for (const name of names) assert.ok(listed.includes(name), 'registry tools/list must include ' + name);
   for (const tool of proMcpTools as any[]) assert.equal(tool.inputSchema.type, 'object');
 });
+
+import { McpToolDispatcher } from '../../src/mcp/tool-dispatcher.ts';
+
+test('main MCP dispatcher tools/call openmotion_pro_patch_segment edits the plan through the registered route', async () => {
+  const dispatcher = new McpToolDispatcher({ APP_PUBLIC_ORIGIN: '' } as any, {} as any);
+  const ctx: any = { auth: { workspaceId: 'local', userId: 'local', appUserId: 'local', role: 'owner',
+    scopes: ['projects:read', 'projects:write', 'mcp:tools', 'workspace:admin'], authMode: 'dev', authMethod: 'dev_bypass' }, callerSurface: 'external_mcp' };
+  const dir = mkdtempSync(path.join(tmpdir(), 'om-dispatch-'));
+  try {
+    const planPath = path.join(dir, 'plan.json');
+    writeFileSync(planPath, JSON.stringify(buildMontagePlan({ timeline, duration: 4 }, shots, { fps: 30 }), null, 1));
+    const res: any = await dispatcher.dispatch('openmotion_pro_patch_segment', { planPath, from: 2.3, to: 3.2, preset: 'cyberpunkChromatic', rimIntensity: 0.65, render: false }, ctx);
+    assert.ok(!res.isError, JSON.stringify(res).slice(0, 300));
+    let parsed: any = JSON.parse(res.content[0].text);
+    if (parsed?.content?.[0]?.text) parsed = JSON.parse(parsed.content[0].text);
+    assert.equal(parsed.rerender, 'segment-only');
+    assert.ok(parsed.changedClipIds.length > 0);
+    const saved = JSON.parse(readFileSync(planPath, 'utf8'));
+    assert.equal(saved.revision, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

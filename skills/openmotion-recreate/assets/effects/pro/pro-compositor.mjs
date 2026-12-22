@@ -133,6 +133,12 @@ void main() {
     base = mix(base, pow(max(m.rgb, 0.0), vec3(2.2)), clamp(m.a, 0.0, 1.0));
   }
   vec3 col = base + texture(uBloom, uv).rgb * uBloomIntensity;
+  // VHS chroma bleed is applied to the BACKGROUND composite only (before foreground is drawn), so shifted background chroma can never bleed through the cut-out FG.
+  if (uChromaBleed > 0.00001) {
+    vec3 shifted = texture(uScene, uv + vec2(uChromaBleed, 0.0)).rgb + texture(uBloom, uv).rgb * uBloomIntensity;
+    vec3 a = rgb2yiq(col), b = rgb2yiq(shifted);
+    col = yiq2rgb(vec3(a.x, mix(a.yz, b.yz, 0.65)));
+  }
   if (uHasFg > 0.5) {
     vec4 f = texture(uFg, fgUv(uv)); float fa = clamp(f.a, 0.0, 1.0);
     vec3 fg = pow(max(f.rgb, 0.0), vec3(2.2));
@@ -150,12 +156,6 @@ void main() {
     litFg = screenBlend(litFg, uRimTint * uRimIntensity * edgeBand);
     // Foreground stays pixel-sharp and opaque by its own alpha; nothing is added outside it.
     col = mix(col, litFg, fa);
-  }
-  // VHS chroma bleed: keep Y of the composite, take chroma from a horizontally shifted scene sample (YIQ).
-  if (uChromaBleed > 0.00001) {
-    vec3 shifted = texture(uScene, uv + vec2(uChromaBleed, 0.0)).rgb + texture(uBloom, uv).rgb * uBloomIntensity;
-    vec3 a = rgb2yiq(col), b = rgb2yiq(shifted);
-    col = yiq2rgb(vec3(a.x, mix(a.yz, b.yz, 0.65)));
   }
   // The S-curve 3x^2-2x^3 is only valid on [0,1]: HDR base + bloom can exceed 1, which would fold
   // high values negative (cyan sky turning red). Clamp the HDR composite before grading.

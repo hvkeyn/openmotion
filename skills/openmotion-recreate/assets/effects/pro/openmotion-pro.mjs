@@ -281,16 +281,18 @@ export async function runPipeline(config) {
     }
     videoForLayers = path.join(rifeDir, 'retimed.mp4');
   }
+  // Matting cache depends ONLY on source pixels/geometry — NOT on preset/style/customBg/midTexture/rim.
+  const mattingSig = sha([fileSig(videoForLayers), fps, width, matting, config.model || 'auto'].join('|'));
   const baseSig = sha([fileSig(videoForLayers), fps, width, matting, config.model || 'auto', config.velocity || 'off', config.style || 'default', fileSig(config.customBg || ''), fileSig(config.midTexture || ''), config.rim ?? '', config.preset ?? ''].join('|'));
 
   let layers = null, W, H, frames;
   if (matting === 'auto') {
     const matDir = path.join(workDir, 'matting'), manifestPath = path.join(matDir, 'layers-manifest.json');
-    if (cache.mattingSig !== baseSig || !existsSync(manifestPath)) {
+    if (cache.mattingSig !== mattingSig || !existsSync(manifestPath)) {
       rmSync(matDir, { recursive: true, force: true });
       const m = spawnSync(process.execPath, [path.join(HERE, 'pro-matting.mjs'), videoForLayers, '--out', matDir, '--model', config.model || 'auto', '--fps', String(fps), '--width', String(width), '--py', python], { stdio: 'inherit' });
       if (m.status !== 0) throw new Error('pro-matting failed');
-      cache.mattingSig = baseSig;
+      cache.mattingSig = mattingSig;
     }
     layers = JSON.parse(readFileSync(manifestPath, 'utf8'));
     W = layers.input.width; H = layers.input.height; frames = layers.frames.length;

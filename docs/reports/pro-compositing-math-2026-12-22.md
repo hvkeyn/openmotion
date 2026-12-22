@@ -600,3 +600,24 @@ Artifacts in `H:\PROJECTS\_research\pro-demo\montage-e2e\` (all 1280x720, 4.5 s)
 - Limits: patch time is only 1.6x faster than the build (1 of 3 clips re-rendered; the patched clip itself is heavy: matting + heal);
   no new automated `tools/call` integration test through the dispatcher was added (the live E2E script in the research folder is the
   evidence); `typecheck:studio` / `build:studio` were not re-run after this JS/docs-only change.
+
+## Stage 15: foreground opacity hotfix + matting cache split
+
+Root cause of grid-through-characters after switching clip-2 to `cyberpunkChromatic`: that preset sets `chromaBleed`; the YIQ
+bleed block in the final shader sampled chroma from `uScene` (background only) and mixed 65% of it into the already-composited
+frame — overwriting FG chroma with the background grid. Fix: chroma bleed now runs BEFORE the foreground is composited (on the
+background `col` only); `col = mix(col, litFg, fa)` afterwards keeps FG fully opaque by its alpha. Radial chroma + barrel stay
+in the scene pass (background), they never draw over FG. (Final-pass bleed cannot be applied after FG without a second composite
+texture; this ordering removes the leak.)
+Cache split in `openmotion-pro.mjs`: `mattingSig = sha([fileSig(videoForLayers), fps, width, matting, model])` — no preset/style/
+customBg/midTexture/rim; `baseSig` (render/QA) still includes all visual params. Matting cache check now uses mattingSig only.
+Re-ran `openmotion_pro_patch_segment` through the main dispatcher after migrating clip-002 `cache.json` mattingSig to the new hash
+(old caches were keyed by the preset-dependent hash, so a one-off migration was needed) and deleting the stale clip-002 segment:
+**patchElapsedMs = 95140** (95.1 s, vs 202243 before), renderedClipIds [clip-002], cachedClipIds [clip-001, clip-003].
+It is 2.1x faster, not 15-25 s: the remaining time is 3 QA/heal render iterations at 1280x720 high quality for clip-002;
+clip-002 QA ended 6/8 PASS (overrides wrapIntensityMul 1.9531 / wrapSizeAdd .018, accepted:false) — visual check of
+`patched-clip2-fixed.png` (t=2.2 s) confirms the grid no longer shows through the characters; bokeh + rim + custom bg present.
+ffprobe montage-patched.mp4: h264 1280x720, aac, 4.500000 s, 7,329,140 bytes.
+Added dispatcher `tools/call` integration test: `McpToolDispatcher.dispatch('openmotion_pro_patch_segment', {...render:false})`
+→ `rerender:'segment-only'`, plan revision 2 (10 tests in pro-montage.test.ts pass). Final checks: typecheck:cloud PASS,
+typecheck:studio PASS, npm run check PASS, npm run build:studio PASS (1m 7s).
