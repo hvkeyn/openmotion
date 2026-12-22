@@ -1,4 +1,4 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildScenes, parseSceneTimes, motionScore, buildMontagePlan, patchSegment, renderMontagePlan, buildConcatArgs, segmentSignature, MONTAGE_SCHEMA } from '../../skills/openmotion-recreate/assets/effects/pro/pro-montage.mjs';
 import { PRO_MCP_TOOLS, callProTool } from '../../skills/openmotion-recreate/assets/effects/pro/pro-mcp.mjs';
@@ -120,3 +120,15 @@ test('buildConcatArgs builds an FFmpeg concat + multichannel audio mux command',
 });
 
 
+
+import { proMcpTools, cloudPhase1Tools } from '../../shared/phase1-tools.ts';
+import { createToolRegistry } from '../../shared/mcp-registry.ts';
+
+test('main MCP tools/list registry exposes the three pro tools', () => {
+  const names = proMcpTools.map((t: any) => t.name);
+  assert.deepEqual(names.sort(), ['openmotion_pro_analyze_media', 'openmotion_pro_build_prototype', 'openmotion_pro_patch_segment']);
+  const registry = createToolRegistry(cloudPhase1Tools(), 'phase1', []);
+  const listed = registry.tools.map((t: any) => t.name);
+  for (const name of names) assert.ok(listed.includes(name), 'registry tools/list must include ' + name);
+  for (const tool of proMcpTools as any[]) assert.equal(tool.inputSchema.type, 'object');
+});

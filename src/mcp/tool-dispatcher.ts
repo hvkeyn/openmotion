@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+﻿import { randomUUID } from 'node:crypto';
 import { installMotionComponent, listMotionComponents, type MotionComponentFiles } from '../services/motion-component-registry.ts';
 import { readFile } from 'node:fs/promises';
 import { assetReadToolResult, type AssetReadResult } from '../../shared/asset-library.ts';
@@ -8,6 +8,7 @@ import {
   cloudPhase1Tools,
   finalVideoTool,
   legacyGameCatalogTools,
+  proMcpTools,
   validateInput,
 } from '../../shared/phase1-tools.ts';
 import { readWorkflowResource, workflowResources } from '../../shared/workflow.ts';
@@ -256,7 +257,7 @@ export class McpToolDispatcher {
     this.cloudTracking = options?.cloudTracking;
     // Listed tools plus hidden compatibility aliases (dispatchable, never in tools/list).
     this.phase1ByName = new Map<string, { name: string; inputSchema: unknown }>(
-      [...cloudPhase1Tools(config.APP_PUBLIC_ORIGIN), ...legacyGameCatalogTools].map(tool => [tool.name, tool]),
+      [...cloudPhase1Tools(config.APP_PUBLIC_ORIGIN), ...legacyGameCatalogTools, ...proMcpTools].map(tool => [tool.name, tool]),
     );
   }
 
@@ -810,6 +811,15 @@ export class McpToolDispatcher {
         return this.handleAssetsUse(auth, args, name === 'openmotion_assets');
       }
 
+      case 'openmotion_pro_analyze_media':
+      case 'openmotion_pro_build_prototype':
+      case 'openmotion_pro_patch_segment': {
+        requireToolScopes(auth, ['projects:read']);
+        const pro = await import('../../skills/openmotion-recreate/assets/effects/pro/pro-mcp.mjs');
+        const output = await pro.callProTool(name, args);
+        return { content: [{ type: 'text' as const, text: JSON.stringify(output) }] } as any;
+      }
+
       default:
         throw new CloudError('NOT_FOUND', `MCP_TOOL_NOT_EXPOSED: ${name}`, {
           status: 404,
@@ -1015,3 +1025,4 @@ export class McpToolDispatcher {
     return this.ports.assets.handleAssetsUse(auth, args, { compatAlias });
   }
 }
+

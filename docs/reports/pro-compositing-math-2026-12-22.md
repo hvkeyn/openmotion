@@ -562,3 +562,18 @@ background is a separately blurred clean plate with no cyan veil. The old `pro-d
   with `--matting none --max-heal 1`); no patch-splice video test; the three tools are still absent from the main cloud
   `shared/phase1-tools.ts` / `tool-dispatcher.ts` `tools/list` (still only local `pro-mcp.mjs`); `typecheck:studio` /
   `build:studio` not re-run after these non-studio changes.
+
+## Stage 14.7: main MCP registration (partial; E2E still open)
+
+- `shared/phase1-tools.ts`: `proMcpTools` definitions (names/titles/descriptions/JSON schemas/annotations) for
+  `openmotion_pro_analyze_media`, `openmotion_pro_build_prototype`, `openmotion_pro_patch_segment`; `cloudPhase1Tools()`
+  now appends them as primary phase-one tools, and `shared/mcp-profiles.json` phase1 list includes the three names so
+  `createToolRegistry(cloudPhase1Tools(), 'phase1', extensions)` exposes them in the same `tools/list`.
+- `src/mcp/tool-dispatcher.ts`: `phase1ByName` map includes pro tools; dispatch cases call
+  `await import(.../pro-mcp.mjs).callProTool(name, args)` and return the JSON text content (projects:read scope).
+- `tests/cloud/pro-montage.test.ts` (9 pass): registry tools/list visibility test for the three pro tools.
+  `typecheck:cloud` and `npm run check` PASS.
+- **Still not done**: real 1280x720 multiclip E2E (`montage-proto.mp4`, `montage-patched.mp4`, `patched-clip2.png`,
+  `buildElapsedMs`/`patchElapsedMs`, ffprobe duration/audio check) was not executed; `typecheck:studio` / `build:studio`
+  not re-run in this step. Main dispatcher now exposes the tools but no end-to-end `tools/call` through the cloud server
+  was exercised (only registry visibility).

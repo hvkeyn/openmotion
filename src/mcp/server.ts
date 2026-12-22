@@ -1,10 +1,10 @@
-import { Server } from '@modelcontextprotocol/server';
+﻿import { Server } from '@modelcontextprotocol/server';
 import { createToolRegistry } from '../../shared/mcp-registry.ts';
 import {
   cloudMcpLocalMigrationInstructions,
   cloudMcpPostAuthorizationInstructions,
 } from '../../shared/integration.ts';
-import { cloudPhase1Tools, finalVideoTool } from '../../shared/phase1-tools.ts';
+import { cloudPhase1Tools, finalVideoTool, proMcpTools } from '../../shared/phase1-tools.ts';
 import { VERSION } from '../../shared/version.ts';
 import type { AuthContext } from '../contracts/auth.ts';
 import {
@@ -101,9 +101,7 @@ export function createPerRequestMcpServer(options: CreatePerRequestMcpServerOpti
     ? (options.templatePresentation ?? getCachedTemplatePresentation())
     : null;
 
-  const extensions = supportsUi
-    ? [...(templatePresentation ? [templatePresentation.tool] : []), finalVideoTool]
-    : [];
+  const extensions = supportsUi ? [...(templatePresentation ? [templatePresentation.tool] : []), finalVideoTool] : [];
 
   const registry = createToolRegistry(cloudPhase1Tools(options.publicOrigin), 'phase1', extensions);
   const envLine = `Connected cloud server origin: ${options.publicOrigin.replace(/\/+$/, '')} (workspace: ${options.auth.workspaceId}, auth: ${options.auth.authMode}).`;
@@ -183,3 +181,4 @@ export function createPerRequestMcpServer(options: CreatePerRequestMcpServerOpti
 
   return server;
 }
+

@@ -308,13 +308,14 @@ export function cloudPhase1Tools(publicOrigin?: string) {
   const mcpEndpoint = origin ? `${origin}/mcp` : '/mcp';
   const installGuide = origin ? `${origin}/install.md` : '/install.md';
   const cloudGetProjectNote = ` Cloud Streamable HTTP workspace tool (${mcpEndpoint}). If a legacy local stdio OpenMotion MCP server or local plugin is also configured and conflicts with this cloud server, do not route cloud tasks to the local stdio server—follow ${installGuide}. ${cloudMcpConflictPolicy}`;
-  return phase1Tools.map((tool) => {
+  const mapped = phase1Tools.map((tool) => {
     if (tool.name === projectArchiveTool.name) return cloudProjectArchiveTool(origin);
     if (tool.name === 'openmotion_get_project') {
       return { ...tool, description: tool.description + cloudGetProjectNote };
     }
     return tool;
   });
+  return [...mapped, ...proMcpTools];
 }
 
 export const phase1McpCapabilities = { protocol: 1, tools: phase1Tools.map(tool => tool.name) };
@@ -418,3 +419,16 @@ export const finalVideoTool = {
   inputSchema: object({ projectId, workId }, ['projectId', 'workId']), annotations: read,
   _meta: { ui: { resourceUri: inlineVideoUri }, 'openai/ui': { preferredModelDisplayMode: 'inline' } },
 };
+
+/** Local GPU pro tools (also exposed through the standalone stdio pro-mcp.mjs). */
+export const proMcpTools = [
+  { name: 'openmotion_pro_analyze_media', title: 'OpenMotion Pro · Analyze Media',
+    description: 'Analyze one or more videos (local paths or URLs) and optional audio with scene detection + motion scoring; returns scene cuts, audio timeline and a recommended openmotion.montage-plan.v1.',
+    inputSchema: { type: 'object', properties: { videos: { type: 'array', items: { type: 'string' } }, audio: { type: 'string' }, fps: { type: 'number' }, threshold: { type: 'number' }, audioTimeline: { type: 'object' }, workDir: { type: 'string' } }, required: ['videos'] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
+  { name: 'openmotion_pro_build_prototype', title: 'OpenMotion Pro · Build Prototype',
+    description: 'Render all clips of an openmotion.montage-plan.v1 through openmotion-pro (RIFE, GPU matting, customBg, midTexture, rim light, QA self-healing), concat + audio mux into prototype.mp4.',
+    inputSchema: { type: 'object', properties: { planPath: { type: 'string' }, plan: { type: 'object' }, outDir: { type: 'string' }, width: { type: 'number' }, fps: { type: 'number' }, matting: { type: 'string' }, style: { type: 'string' }, maxHeal: { type: 'number' }, audio: { type: 'string' }, render: { type: 'boolean' } }, required: ['outDir'] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
+  { name: 'openmotion_pro_patch_segment', title: 'OpenMotion Pro · Patch Segment',
+    description: 'Patch a time range of a montage plan (preset, background, rimIntensity, effects, speed), re-render only changed clips from cache and splice them into a new MP4; returns elapsedMs.',
+    inputSchema: { type: 'object', properties: { planPath: { type: 'string' }, outPath: { type: 'string' }, from: { type: 'number' }, to: { type: 'number' }, preset: { type: 'string' }, background: { type: 'string' }, rimIntensity: { type: 'number' }, effects: { type: 'object' }, speed: { type: 'object' }, intensity: { type: 'number' }, audio: { type: 'string' }, width: { type: 'number' }, workDir: { type: 'string' }, render: { type: 'boolean' } }, required: ['planPath', 'from', 'to'] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true } },
+];
