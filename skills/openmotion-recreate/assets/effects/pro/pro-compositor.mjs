@@ -129,8 +129,12 @@ vec3 compositeAt(vec2 uv) {
     else { vec4 f = texture(uFg, fgUv(uv)); fa = clamp(f.a, 0.0, 1.0); fg = pow(max(f.rgb, 0.0), vec3(2.2)); }
     vec4 narrow = texture(uWrapNarrow, uv), wide = texture(uWrapWide, uv);
     vec4 blurred = mix(narrow, wide, uWrapMix);
-    float eroded = smoothstep(0.55, 0.92, blurred.a);
-    float edgeBand = fa * (1.0 - eroded);
+    float eroded = uMaskOnly > 0.5 ? smoothstep(0.45, 0.78, blurred.a) : smoothstep(0.55, 0.92, blurred.a);
+    // Native mode: only a confident opaque silhouette may emit Rim/Light Wrap.
+    // isnet leaves broad 0.2–0.6-alpha haze on fast red-witch poses; weighting
+    // that raw semi-alpha painted an entire grey overlay over the frame.
+    float wrapGate = uMaskOnly > 0.5 ? smoothstep(0.70, 0.95, fa) : fa;
+    float edgeBand = wrapGate * (1.0 - eroded);
     vec3 wrapLight = blurred.rgb * uWrapTint * uWrapIntensity * edgeBand;
     if (uMaskOnly > 0.5) {
       // Native frame stays untouched; the matte only gates local light on its inner band.
@@ -204,8 +208,9 @@ void main() {
     float aBlur = blurred.a; vec3 bgBlur = blurred.rgb;
     // Light Wrap lives STRICTLY inside a narrow silhouette band: fg.a * (1 - erodedAlpha),
     // where erodedAlpha is the blurred alpha clamped to the solid interior. No full-frame halo / spill.
-    float eroded = smoothstep(0.55, 0.92, aBlur);
-    float edgeBand = fa * (1.0 - eroded);
+    float eroded = uMaskOnly > 0.5 ? smoothstep(0.45, 0.78, aBlur) : smoothstep(0.55, 0.92, aBlur);
+    float wrapGate = uMaskOnly > 0.5 ? smoothstep(0.70, 0.95, fa) : fa;
+    float edgeBand = wrapGate * (1.0 - eroded);
     vec3 wrapLight = bgBlur * uWrapTint * uWrapIntensity * edgeBand;
     if (uMaskOnly > 0.5) {
       // Native background: original scene pixels are never replaced by fg/clean-plate.

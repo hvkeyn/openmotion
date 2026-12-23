@@ -312,7 +312,7 @@ export const PRO_PRESETS = {
   },
   cleanAnimeEdit: {
     id: 'cleanAnimeEdit', title: 'Clean Anime Edit',
-    description: 'Native anime palette, gentle S-contrast, fine rim/wrap and thresholded bloom; snap zoom and 4–6 px micro-shake only on strong beats.',
+    description: 'Native anime palette, shadow-safe grade, fine rim/wrap and thresholded bloom; snap zoom and 4–6 px micro-shake only on strong beats.',
     duration: 2.0,
     evaluate(p, { width = 960, height = 540, time = 0, strongBeats = null } = {}, overrides = {}) {
       const beats = Array.isArray(strongBeats) ? strongBeats : [];
@@ -334,13 +334,13 @@ export const PRO_PRESETS = {
       return applyPresetOverrides({
         ...gradeBase, ...wrapBase, zoom: 1 + 0.028 * energy, rotate: 0,
         shakeX: sx / Math.max(1, width), shakeY: sy / Math.max(1, height), chroma: 0, distort: 0,
-        bloomThreshold: 0.72, bloomKnee: 0.18, bloomRadius: 1, bloomIntensity: 0.25,
-        // uContrast is the S-curve mix amount, not a photo-slider multiplier:
-        // 0.08 reproduces a light 1.08× contrast without crushing native shadows.
-        contrast: 0.08, saturation: 1.12, vignette: 0.1, grain: 0.0,
+        bloomThreshold: 0.86, bloomKnee: 0.18, bloomRadius: 1, bloomIntensity: 0.18,
+        // No S-curve: it burned the DNA face and crushed the witch's skirt shadows
+        // on V21. A small black lift keeps dark fold detail instead.
+        contrast: 0.0, blackLift: 0.015, saturation: 1.12, vignette: 0.1, grain: 0.0,
         wrapSize: 0.024, wrapIntensity: 0.45, wrapTint: [1, 1, 1], wrapMode: 'screen',
         rimIntensity: 0.28, rimTint: [1, 1, 1],
-        sharpenStrength: 0.65, clarity: 0.18, halation: 0, anamorphicStreak: 0,
+        sharpenStrength: 0.18, clarity: 0.4, halation: 0, anamorphicStreak: 0,
         zoomBlurStrength: 0, spinBlurAngle: 0, letterboxRatio: 0, colorLutPreset: 'none',
       }, overrides);
     },

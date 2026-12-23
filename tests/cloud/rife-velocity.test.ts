@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBeatSpeedCurve, dedupeGrayFrames, poolIndexForSourceFrame, poolBlendForSourceFrame, rifeCacheSignature, DEFAULT_DEDUP_THRESHOLD } from '../../skills/openmotion-recreate/assets/effects/pro/rife-velocity.mjs';
+import { buildBeatSpeedCurve, dedupeGrayFrames, poolIndexForSourceFrame, poolBlendForSourceFrame, rifeCacheSignature, DEFAULT_DEDUP_THRESHOLD,
+  normalizedFrameMae, framePairMae, largeMotionBypass, DEFAULT_MAX_FLOW_MAE } from '../../skills/openmotion-recreate/assets/effects/pro/rife-velocity.mjs';
 
 const timeline = {
   schema: 'openmotion.audio-timeline.v1',
@@ -115,4 +116,24 @@ test('rife cache signature is deterministic and changes with inputs', () => {
   assert.equal(a, b);
   assert.notEqual(a, rifeCacheSignature({ video: 'a.mp4', fps: 30, slowmoFactor: 0.25, dedup: 0.012, factor: 4 }));
   assert.notEqual(a, rifeCacheSignature({ video: 'a.mp4', fps: 30, slowmoFactor: 0.3, dedup: 0.02, factor: 4 }));
+});
+
+test('Stage 20 Large-Motion Bypass: a >0.075 MAE jump uses the nearest whole original frame, not RIFE morph', () => {
+  const f = (v: number) => Uint8Array.from({ length: 64 }, () => v);
+  const frames = [f(10), f(11), f(200), f(201)];
+  assert.equal(DEFAULT_MAX_FLOW_MAE, 0.075);
+  assert.ok(Math.abs(normalizedFrameMae(frames[0], frames[2]) - 190 / 255) < 1e-9);
+  const pair = framePairMae(frames);
+  assert.equal(pair[0], 0);
+  assert.ok(Math.abs(pair[1] - 1 / 255) < 1e-9);
+  assert.ok(pair[2] > 0.075, 'the cut between frame 1 and 2 is a large-motion pair');
+  assert.deepEqual(largeMotionBypass(1.4, pair), { bypass: true, nearest: 1, pairIndex: 2, mae: pair[2] });
+  assert.deepEqual(largeMotionBypass(1.9, pair), { bypass: true, nearest: 2, pairIndex: 2, mae: pair[2] });
+  assert.equal(largeMotionBypass(0.4, pair).bypass, false, 'small motion still uses RIFE interpolation');
+  assert.equal(largeMotionBypass(2.7, pair).bypass, false, 'frames after the cut return to the smooth pool');
+  const boundary = [0, 0, 0.075, 0.2];
+  assert.equal(largeMotionBypass(1.6, boundary).bypass, false, 'threshold is strictly greater than maxFlowMae');
+  assert.equal(largeMotionBypass(1.61, boundary).bypass, false);
+  assert.equal(largeMotionBypass(2.6, boundary).bypass, true);
+  assert.notEqual(rifeCacheSignature({ maxFlowMae: 0.075, factor: 4 }), rifeCacheSignature({ maxFlowMae: 0.1, factor: 4 }));
 });

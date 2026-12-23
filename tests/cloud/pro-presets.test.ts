@@ -95,12 +95,14 @@ test('cleanAnimeEdit: native palette, gentle grade, rim/wrap/bloom, and snap zoo
   assert.equal(atBeat.colorLutPreset, 'none');
   assert.equal(atBeat.halation, 0); assert.equal(atBeat.anamorphicStreak, 0);
   assert.equal(atBeat.letterboxRatio, 0); assert.equal(atBeat.zoomBlurStrength, 0);
-  assert.equal(atBeat.contrast, 0.08); assert.equal(atBeat.saturation, 1.12);
-  assert.ok(atBeat.contrast > 0 && atBeat.contrast <= 0.12, 'light S-curve mix (equals 1.08x photo contrast, not a full clamp curve)');
+  assert.equal(atBeat.contrast, 0.0, 'Stage 20: no S-curve (it burned the face and crushed skirt shadows)');
+  assert.equal(atBeat.blackLift, 0.015);
+  assert.equal(atBeat.saturation, 1.12);
   assert.equal(atBeat.grain, 0.0, 'cleanAnimeEdit must add zero synthetic film grain');
-  assert.equal(atBeat.bloomThreshold, 0.72); assert.equal(atBeat.bloomIntensity, 0.25);
+  assert.equal(atBeat.bloomThreshold, 0.86); assert.equal(atBeat.bloomIntensity, 0.18);
   assert.ok(atBeat.wrapIntensity > 0.2 && atBeat.wrapSize > 0);
   assert.equal(atBeat.rimIntensity, 0.28);
+  assert.equal(atBeat.sharpenStrength, 0.18);
   assert.ok(atBeat.zoom > 1.01 && atBeat.zoom <= 1.028 + 1e-9, 'subtle snap zoom on strong beat: ' + atBeat.zoom);
   const px = Math.hypot(atBeat.shakeX * 1920, atBeat.shakeY * 1080);
   assert.ok(px >= 4 && px <= 6.0001, '4–6 px micro-shake at 1080p: ' + px);

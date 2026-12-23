@@ -101,8 +101,14 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
       rd = readPixels(); const motionFg = rd(60, 40);
       // Stage 19: native-background mode uses the frame as-is + matte as a control mask only.
       comp3.render({ ...base, maskOnly: true }); const maskOnlyLast = comp3.lastFrame.maskOnly; rd = readPixels(); const maskOnlyInterior = rd(70, 45);
+      // Stage 20: uncertain semi-alpha (0.40) must not emit a grey wrap/rim haze in native mode.
+      const hazeMask = document.createElement('canvas'); hazeMask.width = W; hazeMask.height = H; const hz = hazeMask.getContext('2d')!;
+      hz.clearRect(0, 0, W, H); hz.fillStyle = 'rgba(255,255,255,0.4)'; hz.fillRect(60, 35, 20, 20);
+      const comp4 = new ProCompositor(canvas); comp4.setTexture(0, greyBg); comp4.setTexture(1, greyBg); comp4.setForeground(hazeMask);
+      comp4.render({ ...base, maskOnly: true }); rd = readPixels(); const maskOnlyHazePlain = rd(70, 45);
+      comp4.render({ ...base, maskOnly: true, wrapIntensity: 1, rimIntensity: 1, wrapSize: 0.024 }); rd = readPixels(); const maskOnlyHazeGuarded = rd(70, 45);
       return { plain, wrapped, withMid, patternPlain, patternSharp, patternLut, flareBase, flareHalation, flareStreak, zoomCap, motionCap, motionFg,
-        maskOnlyLast, maskOnlyInterior };
+        maskOnlyLast, maskOnlyInterior, maskOnlyHazePlain, maskOnlyHazeGuarded };
     });
 
     // 1) Orientation: the DOM top-left quadrant of the source must stay top-left after the WebGL pass.
@@ -145,6 +151,7 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
     // 9) Stage 19 native mode: never substitute a test FG color; matte only gates local effects.
     assert.equal(result.maskOnlyLast, true);
     assert.ok(result.maskOnlyInterior[0] < 20, 'maskOnly must keep original background inside the mask, not replace it with the FG texture: ' + result.maskOnlyInterior);
+    assert.ok(near(result.maskOnlyHazePlain, result.maskOnlyHazeGuarded, 2), 'uncertain semi-alpha must not emit grey rim/wrap in native mode: ' + result.maskOnlyHazePlain + ' vs ' + result.maskOnlyHazeGuarded);
   } finally {
     if (browser) await browser.close();
     await new Promise<void>(resolve => server.close(() => resolve()));

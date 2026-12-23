@@ -1,6 +1,10 @@
 export declare const RIFE_PLAN_SCHEMA: string;
 export declare const DEFAULT_DEDUP_THRESHOLD: number;
+export declare const DEFAULT_MAX_FLOW_MAE: number;
 export declare const RIFE_RAMP_PACING: { leadFrames: number; dropFrames: number; holdFrames: number; recoveryFrames: number };
+export declare function normalizedFrameMae(a: ArrayLike<number>, b: ArrayLike<number>): number;
+export declare function framePairMae(frames: ArrayLike<number>[]): number[];
+export declare function largeMotionBypass(sourceFrame: number, pairMae: number[], maxFlowMae?: number): { bypass: boolean; nearest: number | null; pairIndex: number | null; mae: number };
 export declare function speedAt(keypoints: { t: number; speed: number }[], t: number): number;
 export declare function buildRifePlan(input: any): any;
 export declare function dedupeGrayFrames(frames: (Uint8Array | number[])[], threshold?: number): { unique: number[]; duplicateFlags: boolean[]; diffs: number[]; duplicates: number };
