@@ -203,7 +203,7 @@ export function checkDeps({ python, ffmpeg, ffprobe, rife } = {}) {
   return { ready: core, checks };
 }
 
-export function buildSceneHtml({ timeline, overrides, fps, frames, width, height, duration, hasMatting, customBg = null, midTexture = null, rimIntensity = null, maskConfidence = null, noLetterbox = false }) {
+export function buildSceneHtml({ timeline, overrides, fps, frames, width, height, duration, hasMatting, customBg = null, midTexture = null, rimIntensity = null, maskConfidence = null, noLetterbox = false, flowFrames = [] }) {
   const L = [];
   // Strong beats are read from the pre-style entry metadata (applyStyleToTimeline
   // keeps originalPreset/peak/intensity). Weak 0.39–0.47 hits stay completely still.
@@ -229,6 +229,8 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     'const MASK_CONFIDENCE = ' + JSON.stringify(maskConfidence) + ';',
     'const NO_LETTERBOX = ' + (noLetterbox ? 'true' : 'false') + ';',
     'const STRONG_BEATS = ' + JSON.stringify(strongBeats) + ';',
+    'const FLOW_FRAMES = ' + JSON.stringify(flowFrames ?? []) + ';',
+    'const FLOW = new Map(FLOW_FRAMES.map(x => [x.frame, x]));',
     'const FPS = ' + fps + ', N = ' + frames + ', W = ' + width + ', H = ' + height + ';',
     'const CUSTOM_BG = ' + JSON.stringify(customBg) + ';',
     'const MASK_ONLY = HAS_MATTING && !CUSTOM_BG;',
@@ -247,7 +249,8 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     'if (HAS_MATTING) { const b = CUSTOM_BG ? (customBgImg ?? bgs[0]) : srcs[0]; comp.setTexture(0, b); comp.setTexture(1, b); comp.setForeground(fgs[0]); } else { comp.setTexture(0, customBgImg ?? srcs[0]); comp.setTexture(1, customBgImg ?? srcs[0]); }',
     'function renderAt(t) {',
     '  const i = Math.min(N - 1, Math.floor(t * FPS + 1e-6));',
-    '  if (HAS_MATTING) { const b = CUSTOM_BG ? (customBgImg ?? bgs[i]) : srcs[i]; comp.setTexture(0, b); comp.setTexture(1, b); comp.setForeground(fgs[i]); } else { comp.setTexture(0, customBgImg ?? srcs[i]); comp.setTexture(1, customBgImg ?? srcs[i]); }',
+    '  const flow = (!HAS_MATTING && !CUSTOM_BG) ? FLOW.get(i) : null;',
+    '  if (HAS_MATTING) { const b = CUSTOM_BG ? (customBgImg ?? bgs[i]) : srcs[i]; comp.setTexture(0, b); comp.setTexture(1, b); comp.setForeground(fgs[i]); } else if (flow) { comp.setTexture(0, srcs[flow.a]); comp.setTexture(1, srcs[flow.b]); } else { comp.setTexture(0, customBgImg ?? srcs[i]); comp.setTexture(1, customBgImg ?? srcs[i]); }',
     '  const seg = resolveTimelineAt(TIMELINE, t, { preset: (TIMELINE[TIMELINE.length - 1]?.preset ?? \'parallax25D\'), start: 0, end: 1e9, peak: 0, intensity: 0.5, triggerBand: \'none\' });',
     '  const preset = PRO_PRESETS[seg.preset] ? seg.preset : \'parallax25D\';',
     '  const p = clamp01((t - seg.start) / Math.max(0.05, seg.end - seg.start));',
@@ -261,8 +264,9 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     '  // Native background: never separate the matte from its original frame. The mask is',
     '  // control data only for rim/wrap/selective sharpen; all pixels move by camera together.',
     '  if (MASK_ONLY) { o.bgParallaxScale = 1; o.fgScale = 1; o.fgOffset = [0, 0]; }',
+    '  if (flow) { o.zoom = (o.zoom ?? 1) * flow.zoomScale; o.shakeX = (o.shakeX ?? 0) + flow.swipeX; o.shakeY = (o.shakeY ?? 0) + flow.swipeY; o.radialBlur = flow.radialBlur; }',
     '  if (RIM_INTENSITY !== null) o.rimIntensity = RIM_INTENSITY; else if (HAS_MATTING) o.rimIntensity = o.rimIntensity ?? 0.3;',
-    '  comp.render({ time: t, mix: HAS_MATTING ? 0 : 1, ...o, maskOnly: MASK_ONLY });',
+    '  comp.render({ time: t, ...o, mix: HAS_MATTING ? 0 : (flow ? flow.mix : 1), maskOnly: MASK_ONLY });',
     '}',
     'window.__timelines = window.__timelines || {};',
     'const tl = gsap.timeline({ paused: true });',
@@ -325,7 +329,7 @@ export async function runPipeline(config) {
     }
     video = slicePath;
   }
-  for (const file of ['pro-math.mjs', 'pro-compositor.mjs', 'pro-presets.mjs', 'pro-effects.mjs', 'pro-audio.mjs', 'pro-qa.mjs', 'pro-healer.mjs']) copyFileSync(path.join(HERE, file), path.join(metaDir, file));
+  for (const file of ['pro-math.mjs', 'pro-compositor.mjs', 'pro-presets.mjs', 'pro-effects.mjs', 'pro-audio.mjs', 'pro-qa.mjs', 'pro-healer.mjs', 'pro-flow.mjs']) copyFileSync(path.join(HERE, file), path.join(metaDir, file));
   copyFileSync(path.join(REPO, 'node_modules/gsap/dist/gsap.min.js'), path.join(metaDir, 'gsap.min.js'));
   const cli = process.env.HYPERFRAMES_CLI || path.join(REPO, 'node_modules/hyperframes/bin/hyperframes.mjs');
   const probe = JSON.parse(spawnSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height:format=duration', '-of', 'json', video], { encoding: 'utf8' }).stdout || '{}');
@@ -444,7 +448,7 @@ export async function runPipeline(config) {
   const result = await renderWithSelfHealing({ maxIterations: maxHeal, initialOverrides: authoredOverrides, onIteration: entry => {
       history.push(entry); writeFileSync(path.join(workDir, 'heal-history.json'), JSON.stringify(history, null, 1)); },
     render: (overrides, iteration) => {
-      writeFileSync(path.join(siteDir, 'index.html'), buildSceneHtml({ timeline, overrides, fps, frames, width: W, height: H, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox) }));
+      writeFileSync(path.join(siteDir, 'index.html'), buildSceneHtml({ timeline, overrides, fps, frames, width: W, height: H, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox), flowFrames: timelineData.flowFrames?.frames ?? [] }));
       writeFileSync(path.join(siteDir, 'meta.json'), JSON.stringify({ id: 'openmotion-pro', title: 'OpenMotion Pro' }));
       writeFileSync(path.join(siteDir, 'hyperframes.json'), JSON.stringify({ fps, width: W, height: H }, null, 2));
       const renderDir = path.join(workDir, 'renders'); mkdirSync(renderDir, { recursive: true });
@@ -476,6 +480,7 @@ export async function runPipeline(config) {
     input: { video, audio: audioSource, audioSource: audioSource ? (config.audio ? 'file' : 'video-track') : 'none' },
     config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null, noDedupe: Boolean(config.noDedupe), noLetterbox: Boolean(config.noLetterbox), upscale: config.upscale || 'off', maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE },
     timeline: { path: 'audio-timeline.json', trimmedPath: 'audio-timeline-trimmed.json', default: Boolean(timelineData.default), entries: timeline.length, presetCounts,
+      flowTransitionFrames: timelineData.flowFrames?.frames?.length ?? 0,
       authored: config.timeline ?? null, velocityTimeline: config.velocityTimeline ?? null },
     matting: layers ? { manifest: 'matting/layers-manifest.json', backend: layers.backend, alphaMean: layers.alphaMean, boundaryConfidence: layers.boundaryConfidence ?? null, dofEligible: maskConfidence?.clear ?? false } : null,
     qa: { reportPath: 'qa/qa-report.json', finalReportPath: 'qa-report-final.json', summary: result.report?.summary ?? null,

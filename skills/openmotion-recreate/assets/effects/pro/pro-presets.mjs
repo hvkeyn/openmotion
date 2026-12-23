@@ -27,7 +27,7 @@ export function cleanBeatEnergy(time, beats = []) {
 /** Apply a heal override object without mutating the preset defaults. */
 export function applyPresetOverrides(options, o = {}) {
   const out = { ...options };
-  for (const k of ['sharpenStrength', 'clarity', 'halation', 'anamorphicStreak', 'glitchAmount', 'rgbSplitDir', 'zoomBlurStrength', 'spinBlurAngle', 'letterboxRatio']) if (out[k] === undefined) out[k] = 0;
+  for (const k of ['sharpenStrength', 'clarity', 'halation', 'anamorphicStreak', 'glitchAmount', 'rgbSplitDir', 'zoomBlurStrength', 'spinBlurAngle', 'letterboxRatio', 'blackLift']) if (out[k] === undefined) out[k] = 0;
   if (out.colorLutPreset === undefined) out.colorLutPreset = 'none';
   if (o.bloomIntensityMul !== undefined) out.bloomIntensity = (out.bloomIntensity ?? 0.5) * o.bloomIntensityMul;
   if (o.bloomThresholdAdd !== undefined) out.bloomThreshold = Math.min(0.95, Math.max(0.05, (out.bloomThreshold ?? 0.55) + o.bloomThresholdAdd));
@@ -157,6 +157,7 @@ export const PRO_PRESETS = {
         contrast: 0.26, saturation: 0.95, vignette: 0.38, grain: 0.085,
         wrapSize: 0.022, wrapIntensity: 0.45, wrapTint: [1.0, 0.86, 0.68], wrapMode: 'screen',
         scanlineStrength: 0.22, scanlineCount: 240, chromaBleed: 0.0035, retroJitter: 0.0012, vignetteWarmth: 0.85,
+        blackLift: 0.02,
       }, overrides);
     },
   },
@@ -186,7 +187,7 @@ export const PRO_PRESETS = {
         bloomThreshold: 0.68, bloomKnee: 0.3, bloomRadius: 2.2, bloomIntensity: 0.25 + 0.08 * glide,
         contrast: 0.18, saturation: 1.03, vignette: 0.22, grain: 0.008,
         wrapSize: 0.032, wrapIntensity: 0.7, wrapTint: [1.0, 0.82, 0.64], wrapMode: 'softlight',
-        dofFocusDistance: 0.25, dofBlurRadius: 18, dofAperture: 14, dofBgDepth: 1, blackLift: 0.035,
+        dofFocusDistance: 0.25, dofBlurRadius: 18, dofAperture: 14, dofBgDepth: 1, blackLift: 0,
       }, overrides);
     },
   },
@@ -232,10 +233,15 @@ export const PRO_PRESETS = {
   },
   digitalGlitch: {
     id: 'digitalGlitch', title: 'Digital Glitch',
-    description: "Torn horizontal block UV shifts, RGB split and contrast pulses.",
+    description: "Subtle scanline & micro-slice glitch: sparse 3-px rows shift <=19 px with soft RGB split, never a brick mosaic.",
     duration: 2.0,
     evaluate(p, _ctx = {}, overrides = {}) {
-      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.006, distort: 0, bloomThreshold: 0.66, bloomKnee: 0.2, bloomRadius: 1, bloomIntensity: 0.28, contrast: 0.45, saturation: 1.1, vignette: 0.22, grain: 0.01, wrapIntensity: 0.4, wrapSize: 0.02, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen', glitchAmount: 0.98, rgbSplitDir: 45, sharpenStrength: 0.2, clarity: 0.15 }, overrides);
+      const pulse = Math.sin(Math.PI * clamp01(p));
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.002, distort: 0,
+        bloomThreshold: 0.85, bloomKnee: 0.14, bloomRadius: 1, bloomIntensity: 0.14, contrast: 0.3, saturation: 1.18,
+        vignette: 0.18, grain: 0.004, wrapIntensity: 0.25, wrapSize: 0.02, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen',
+        glitchAmount: 0.55 + 0.35 * pulse, rgbSplitDir: 45, scanlineStrength: 0.08 + 0.10 * pulse, scanlineCount: 360,
+        sharpenStrength: 0.12, clarity: 0.1 }, overrides);
     },
   },
   darkPhonk: {
@@ -334,10 +340,10 @@ export const PRO_PRESETS = {
       return applyPresetOverrides({
         ...gradeBase, ...wrapBase, zoom: 1 + 0.028 * energy, rotate: 0,
         shakeX: sx / Math.max(1, width), shakeY: sy / Math.max(1, height), chroma: 0, distort: 0,
-        bloomThreshold: 0.86, bloomKnee: 0.18, bloomRadius: 1, bloomIntensity: 0.18,
-        // No S-curve: it burned the DNA face and crushed the witch's skirt shadows
-        // on V21. A small black lift keeps dark fold detail instead.
-        contrast: 0.0, blackLift: 0.015, saturation: 1.12, vignette: 0.1, grain: 0.0,
+        bloomThreshold: 0.85, bloomKnee: 0.12, bloomRadius: 1, bloomIntensity: 0.14,
+        // Stage 24 Cinematic Contrast: deep blacks (zero lift), strong S-curve,
+        // richer colour and a slightly lower exposure; highlights above .85 glow.
+        contrast: 0.52, blackLift: 0.0, saturation: 1.24, exposure: 0.95, vignette: 0.2, grain: 0.0,
         wrapSize: 0.024, wrapIntensity: 0.45, wrapTint: [1, 1, 1], wrapMode: 'screen',
         rimIntensity: 0.28, rimTint: [1, 1, 1],
         // Native 1080p source / restored line art: keep sharpening gentle so
@@ -361,7 +367,7 @@ export function applyStyleToTimeline(timeline, style = 'default') {
 
 // flashImpact is a short additive exposure accent: it may overlay any base look
 // (for example a hardImpact snap or a whipZoomIn/Out pair) for its 2–3 frames.
-export const PRESET_PRIORITY = { flashImpact: 8, hardImpact: 4, neonAnime: 3, parallax25D: 2, smoothFlow: 1, cyberpunkChromatic: 2, vhsRetro: 1.5, softRomantic: 1.5 };
+export const PRESET_PRIORITY = { flashImpact: 8, digitalGlitch: 6, hardImpact: 4, neonAnime: 3, parallax25D: 2, smoothFlow: 1, cyberpunkChromatic: 2, vhsRetro: 1.5, softRomantic: 1.5 };
 
 /** Resolve the active timeline entry at time t (overlapping entries: highest priority wins). */
 export function resolveTimelineAt(timeline, t, fallback = { preset: 'parallax25D', start: 0, end: 1e9, peak: 0, intensity: 0.5, triggerBand: 'none' }) {

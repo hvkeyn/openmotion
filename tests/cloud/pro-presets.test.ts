@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { PRO_PRESETS, applyPresetOverrides, applyStyleToTimeline, PRO_STYLES, cleanBeatEnergy, CLEAN_STRONG_BEAT_MIN, PRESET_PRIORITY, resolveTimelineAt } from '../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs';
 import { parseProArgs, buildRunConfig, buildDefaultTimeline } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
 
@@ -40,7 +41,8 @@ test('softRomantic is shake-free with wide bokeh DOF, lifted blacks, peachy wrap
   const o: any = PRO_PRESETS.softRomantic.evaluate(0.5, { width: 960, height: 540 });
   assert.equal(o.shakeX, 0); assert.equal(o.shakeY, 0); assert.equal(o.rotate, 0);
   assert.ok(o.dofBlurRadius >= 16 && o.dofAperture > 0);
-  assert.ok(o.blackLift > 0 && o.bloomRadius > 1.5 && o.contrast < 0.25);
+  assert.equal(o.blackLift, 0, 'Stage 24: no lifted blacks outside vhsRetro');
+  assert.ok(o.bloomRadius > 1.5 && o.contrast < 0.25);
   assert.ok(o.wrapTint[0] > o.wrapTint[2], 'golden-peach tint');
   const a: any = PRO_PRESETS.softRomantic.evaluate(0.1, { width: 960, height: 540 });
   const b: any = PRO_PRESETS.softRomantic.evaluate(0.9, { width: 960, height: 540 });
@@ -95,11 +97,12 @@ test('cleanAnimeEdit: native palette, gentle grade, rim/wrap/bloom, and snap zoo
   assert.equal(atBeat.colorLutPreset, 'none');
   assert.equal(atBeat.halation, 0); assert.equal(atBeat.anamorphicStreak, 0);
   assert.equal(atBeat.letterboxRatio, 0); assert.equal(atBeat.zoomBlurStrength, 0);
-  assert.equal(atBeat.contrast, 0.0, 'Stage 20: no S-curve (it burned the face and crushed skirt shadows)');
-  assert.equal(atBeat.blackLift, 0.015);
-  assert.equal(atBeat.saturation, 1.12);
+  assert.equal(atBeat.contrast, 0.52, 'Stage 24: deep cinematic S-curve');
+  assert.equal(atBeat.blackLift, 0);
+  assert.equal(atBeat.saturation, 1.24);
+  assert.equal(atBeat.exposure, 0.95);
   assert.equal(atBeat.grain, 0.0, 'cleanAnimeEdit must add zero synthetic film grain');
-  assert.equal(atBeat.bloomThreshold, 0.86); assert.equal(atBeat.bloomIntensity, 0.18);
+  assert.equal(atBeat.bloomThreshold, 0.85); assert.equal(atBeat.bloomIntensity, 0.14);
   assert.ok(atBeat.wrapIntensity > 0.2 && atBeat.wrapSize > 0);
   assert.equal(atBeat.rimIntensity, 0.28);
   assert.equal(atBeat.sharpenStrength, 0.10, 'Stage 22: native YouTube master keeps sharpen gentle');
@@ -117,6 +120,24 @@ test('cleanAnimeEdit: native palette, gentle grade, rim/wrap/bloom, and snap zoo
   const styleMap = applyStyleToTimeline([{ preset: 'hardImpact', start: 0, end: 2, peak: 1, intensity: 0.9 }], 'cleanAnimeEdit');
   assert.equal(styleMap[0].preset, 'cleanAnimeEdit');
   assert.equal(styleMap[0].originalPreset, 'hardImpact');
+});
+
+test('Stage 24: all blackLift is zero except vhsRetro; digitalGlitch is now a restrained scanline/micro-slice effect', () => {
+  for (const name of Object.keys(PRO_PRESETS)) {
+    const o: any = (PRO_PRESETS as any)[name].evaluate(0.4, { width: 1920, height: 1080 });
+    assert.equal(typeof o.blackLift, 'number', name + ' must expose blackLift');
+    if (name === 'vhsRetro') assert.ok(o.blackLift > 0, 'vhsRetro keeps its intentional lift');
+    else assert.equal(o.blackLift, 0, name + ' blackLift must be zero');
+  }
+  const glitch: any = PRO_PRESETS.digitalGlitch.evaluate(0.5, { width: 1920, height: 1080 });
+  assert.ok(glitch.glitchAmount > 0.8 && glitch.glitchAmount <= 0.9);
+  assert.ok(glitch.scanlineStrength >= 0.15 && glitch.scanlineStrength <= 0.2);
+  assert.equal(glitch.scanlineCount, 360);
+  assert.equal(glitch.bloomThreshold, 0.85);
+  const src = readFileSync(new URL('../../skills/openmotion-recreate/assets/effects/pro/pro-compositor.mjs', import.meta.url), 'utf8');
+  assert.ok(!src.includes('floor(uv.y * 28.0)'), '28-block mosaic is gone');
+  assert.ok(src.includes('floor(uv.y * 360.0)') && src.includes('gate * gdir * amt * 0.010'), '3-px sparse micro-slices capped at .010');
+  assert.ok(src.includes('uRadialBlur') && src.includes('uGlitchAmount * 0.0045'), 'flow radial blur + soft RGB split are present');
 });
 
 test('Stage 23: .90 highlight-only glow at .14–.18 intensity, .25 parallax rim and flashImpact overlay priority', () => {

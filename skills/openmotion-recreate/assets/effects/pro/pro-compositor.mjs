@@ -102,7 +102,7 @@ uniform float uScanlineStrength, uScanlineCount, uChromaBleed, uRetroJitter, uVi
 uniform float uHasMid, uFgScale, uRimIntensity;
 uniform vec2 uFgOffset;
 uniform vec3 uRimTint;
-uniform float uSharpenStrength, uClarity, uHalation, uAnamorphicStreak, uGlitchAmount, uRgbSplitDir, uZoomBlurStrength, uSpinBlurAngle, uLetterboxRatio, uColorLutPreset;
+uniform float uSharpenStrength, uClarity, uHalation, uAnamorphicStreak, uGlitchAmount, uRgbSplitDir, uZoomBlurStrength, uSpinBlurAngle, uLetterboxRatio, uColorLutPreset, uRadialBlur;
 uniform vec3 uWrapTint;
 uniform float uContrast, uSaturation, uVignette, uGrain, uTime;
 out vec4 outColor;
@@ -151,10 +151,15 @@ vec3 compositeAt(vec2 uv) {
 void main() {
   vec2 uv = gl_FragCoord.xy / uResolution;
   if (uRetroJitter > 0.0) uv += vec2(sin(uTime * 137.3) * uRetroJitter, cos(uTime * 91.7) * uRetroJitter * 0.6);
+  // Stage 24 scanline / micro-slice glitch. Sparse 3-px rows get a tiny
+  // horizontal offset (|dx| <= 0.010 = 19.2 px at 1920), never a 28-brick mosaic.
   if (uGlitchAmount > 0.0) {
-    float gb = floor(uv.y * 28.0), gt = floor(uTime * 12.0);
-    float gshift = (hash(vec2(gb, gt)) - 0.5) * uGlitchAmount * 0.12 * step(0.45, hash(vec2(gb * 0.7, gt + 2.0)));
-    uv.x = clamp(uv.x + gshift, 0.0, 1.0);
+    float amt = clamp(uGlitchAmount, 0.0, 1.0);
+    float tick = floor(uTime * 18.0);
+    float row = floor(uv.y * 360.0);
+    float gate = step(0.86, hash(vec2(row * 0.71, tick + 3.0)));
+    float gdir = hash(vec2(row + 11.0, tick * 1.9)) * 2.0 - 1.0;
+    uv.x = clamp(uv.x + gate * gdir * amt * 0.010, 0.0, 1.0);
   }
   vec3 base = texture(uScene, uv).rgb;
   // Depth of field: 24 golden-angle samples on a disc; radius comes from the layer depth.
@@ -180,6 +185,16 @@ void main() {
     }
     base = mix(base, zb / 8.0, clamp(max(uZoomBlurStrength * 0.6, abs(uSpinBlurAngle) / 30.0), 0.0, 1.0));
   }
+  // Short flow-transition radial blur (used only on the 3 frames around a cut).
+  if (uRadialBlur > 0.001) {
+    vec3 rb = vec3(0.0);
+    for (int i = 0; i < 10; i++) {
+      float f = float(i) / 9.0;
+      vec2 q = (uv - 0.5) * (1.0 - f * uRadialBlur * 0.075) + 0.5;
+      rb += texture(uScene, q).rgb;
+    }
+    base = mix(base, rb / 10.0, clamp(uRadialBlur * 1.1, 0.0, 1.0));
+  }
   // Mid-ground layer: particles / light rays / transition flashes sit BEHIND the cut-out foreground
   // but IN FRONT of the (DOF-blurred) background, before bloom and grade.
   if (uHasMid > 0.5) {
@@ -188,7 +203,7 @@ void main() {
   }
   vec3 col = base + texture(uBloom, uv).rgb * uBloomIntensity;
   if (uRgbSplitDir != 0.0) {
-    float ang = radians(uRgbSplitDir * 45.0); vec2 sd = vec2(cos(ang), sin(ang)) * (0.002 + uGlitchAmount * 0.008);
+    float ang = radians(uRgbSplitDir * 45.0); vec2 sd = vec2(cos(ang), sin(ang)) * (0.0015 + uGlitchAmount * 0.0045);
     col.r = mix(col.r, texture(uScene, clamp(uv + sd, 0.0, 1.0)).r + texture(uBloom, uv).r * uBloomIntensity, 0.55);
     col.b = mix(col.b, texture(uScene, clamp(uv - sd, 0.0, 1.0)).b + texture(uBloom, uv).b * uBloomIntensity, 0.55);
   }
@@ -425,7 +440,7 @@ export class ProCompositor {
       dofFocusDistance = 0, dofBlurRadius = 0, dofAperture = 0, dofBgDepth = 1, exposure = 1,
       scanlineStrength = 0, scanlineCount = 240, chromaBleed = 0, retroJitter = 0, vignetteWarmth = 0, blackLift = 0,
       bgParallaxScale = 1, fgScale = 1, fgOffset = [0, 0], rimIntensity = 0, rimTint = [1, 0.92, 0.75],
-      sharpenStrength = 0, clarity = 0, halation = 0, anamorphicStreak = 0, glitchAmount = 0, rgbSplitDir = 0,
+      sharpenStrength = 0, clarity = 0, halation = 0, anamorphicStreak = 0, glitchAmount = 0, rgbSplitDir = 0, radialBlur = 0,
       zoomBlurStrength = 0, spinBlurAngle = 0, letterboxRatio = 0 } = options;
     const LUT = { none: 0, tealOrange: 1, bleachBypass: 2, goldenHour: 3, coldSteel: 4, vibrantAnime: 5 };
     const lutIndex = typeof options.colorLutPreset === 'string' ? (LUT[options.colorLutPreset] ?? 0) : Number(options.colorLutPreset ?? 0);
@@ -515,13 +530,14 @@ export class ProCompositor {
     gl.uniform1f(f.uSharpenStrength, sharpenStrength); gl.uniform1f(f.uClarity, clarity); gl.uniform1f(f.uHalation, halation);
     gl.uniform1f(f.uAnamorphicStreak, anamorphicStreak); gl.uniform1f(f.uGlitchAmount, glitchAmount); gl.uniform1f(f.uRgbSplitDir, rgbSplitDir);
     gl.uniform1f(f.uZoomBlurStrength, zoomBlurApplied); gl.uniform1f(f.uSpinBlurAngle, spinBlurAngle);
+    gl.uniform1f(f.uRadialBlur, Math.max(0, Number(radialBlur) || 0));
     gl.uniform1f(f.uLetterboxRatio, letterboxRatio); gl.uniform1f(f.uColorLutPreset, lutIndex);
     gl.uniform1f(f.uContrast, contrast); gl.uniform1f(f.uSaturation, saturation); gl.uniform1f(f.uVignette, vignette);
     gl.uniform1f(f.uGrain, grain); gl.uniform1f(f.uTime, time);
     this.draw('final');
     this.lastBloom = { levels: this.down.map(level => level.w + 'x' + level.h), float: this.floatTargets };
     this.lastFrame = { canvas: { width: w, height: h }, scene: { width: this.scene.w, height: this.scene.h }, final: { width: w, height: h }, maskOnly,
-      zoomBlur: zoomInfo, motionBlur: { requestedShiftPx: Number(motionInfo.rawShiftPx.toFixed(4)), appliedShiftPx: Number(motionInfo.appliedShiftPx.toFixed(4)),
+      zoomBlur: zoomInfo, radialBlur: Math.max(0, Number(radialBlur) || 0), motionBlur: { requestedShiftPx: Number(motionInfo.rawShiftPx.toFixed(4)), appliedShiftPx: Number(motionInfo.appliedShiftPx.toFixed(4)),
         maxPx: blurBudget, samples } };
   }
   setProgram(name) { this.gl.useProgram(this.programs[name]); }
