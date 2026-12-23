@@ -119,14 +119,15 @@ test('cleanAnimeEdit: native palette, gentle grade, rim/wrap/bloom, and snap zoo
   assert.equal(styleMap[0].originalPreset, 'hardImpact');
 });
 
-test('Stage 22 AMV effects: .84 highlight-only glow, .25 parallax rim and flashImpact overlay priority', () => {
+test('Stage 23: .90 highlight-only glow at .14–.18 intensity, .25 parallax rim and flashImpact overlay priority', () => {
   const flare: any = PRO_PRESETS.anamorphicFlare.evaluate(0.4, { width: 1920, height: 1080 });
   const rays: any = PRO_PRESETS.godRaysGlow.evaluate(0.4, { width: 1920, height: 1080 });
   const parallax: any = PRO_PRESETS.parallax25D.evaluate(0.4, { width: 1920, height: 1080 });
-  assert.equal(flare.bloomThreshold, 0.84);
-  assert.equal(rays.bloomThreshold, 0.84);
-  assert.ok(flare.bloomIntensity <= 0.35 && rays.bloomIntensity <= 0.35, 'soft highlight-only glow');
-  assert.ok(flare.anamorphicStreak > 0.5);
+  assert.equal(flare.bloomThreshold, 0.90);
+  assert.equal(rays.bloomThreshold, 0.90);
+  assert.ok(flare.bloomIntensity >= 0.14 && flare.bloomIntensity <= 0.18, 'soft highlight-only glow: ' + flare.bloomIntensity);
+  assert.ok(rays.bloomIntensity >= 0.14 && rays.bloomIntensity <= 0.18, 'soft highlight-only glow: ' + rays.bloomIntensity);
+  assert.ok(flare.anamorphicStreak >= 0.4, 'narrowened flare still keeps a readable anamorphic streak');
   assert.equal(parallax.rimIntensity, 0.25);
   assert.ok(PRO_PRESETS.parallax25D.evaluate(0.25, { width: 1920, height: 1080 }).zoom > PRO_PRESETS.parallax25D.evaluate(0.0, { width: 1920, height: 1080 }).zoom, 'expoOut push');
   assert.ok(PRESET_PRIORITY.flashImpact > PRESET_PRIORITY.hardImpact);
@@ -139,4 +140,6 @@ test('Stage 22 AMV effects: .84 highlight-only glow, .25 parallax rim and flashI
   assert.equal(resolveTimelineAt(tl, 0.65).preset, 'flashImpact', '3-frame flash overlays the snap');
   assert.equal(resolveTimelineAt(tl, 0.8).preset, 'hardImpact');
   assert.equal(resolveTimelineAt(tl, 1.2).preset, 'cleanAnimeEdit');
+  assert.equal(applyPresetOverrides({ zoomBlurStrength: 0.9 }, { zoomBlurStrength: 0 }).zoomBlurStrength, 0,
+    'Stage 23: zero zoomBlur while keeping the snap-zoom preset for fast action');
 });

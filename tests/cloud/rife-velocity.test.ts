@@ -39,6 +39,9 @@ test('beat speed curve: only strong isolated drops ramp, smooth whip/slow/return
   let maxJump = 0;
   for (let i = 1; i < curve.keypoints.length; i++) maxJump = Math.max(maxJump, Math.abs(curve.keypoints[i].speed - curve.keypoints[i - 1].speed));
   assert.ok(maxJump < 1.0, 'quintic ramps have no stepped speed jump: max adjacent delta ' + maxJump);
+  assert.equal(curve.rampWindows.length, 3, 'one RIFE-only window per author-selected smooth-camera peak');
+  assert.deepEqual(curve.rampWindows.map((w: any) => w.start), [0.1667, 2.2667, 3.6667]);
+  assert.deepEqual(curve.rampWindows.map((w: any) => w.end), [1.1, 3.2, 4.6]);
   // A short clip handed a full-track audio timeline only schedules ramps inside that clip
   // and still consumes exactly its own source range (no truncated tail).
   const clip = buildBeatSpeedCurve(timeline, { fps: 30, duration: 2 });
@@ -118,20 +121,20 @@ test('rife cache signature is deterministic and changes with inputs', () => {
   assert.notEqual(a, rifeCacheSignature({ video: 'a.mp4', fps: 30, slowmoFactor: 0.3, dedup: 0.02, factor: 4 }));
 });
 
-test('Stage 20 Large-Motion Bypass: a >0.075 MAE jump uses the nearest whole original frame, not RIFE morph', () => {
+test('Stage 23 Large-Motion Bypass: a >0.042 MAE jump uses the nearest whole original frame, not RIFE morph', () => {
   const f = (v: number) => Uint8Array.from({ length: 64 }, () => v);
   const frames = [f(10), f(11), f(200), f(201)];
-  assert.equal(DEFAULT_MAX_FLOW_MAE, 0.075);
+  assert.equal(DEFAULT_MAX_FLOW_MAE, 0.042);
   assert.ok(Math.abs(normalizedFrameMae(frames[0], frames[2]) - 190 / 255) < 1e-9);
   const pair = framePairMae(frames);
   assert.equal(pair[0], 0);
   assert.ok(Math.abs(pair[1] - 1 / 255) < 1e-9);
-  assert.ok(pair[2] > 0.075, 'the cut between frame 1 and 2 is a large-motion pair');
+  assert.ok(pair[2] > 0.042, 'the cut between frame 1 and 2 is a large-motion pair');
   assert.deepEqual(largeMotionBypass(1.4, pair), { bypass: true, nearest: 1, pairIndex: 2, mae: pair[2] });
   assert.deepEqual(largeMotionBypass(1.9, pair), { bypass: true, nearest: 2, pairIndex: 2, mae: pair[2] });
   assert.equal(largeMotionBypass(0.4, pair).bypass, false, 'small motion still uses RIFE interpolation');
   assert.equal(largeMotionBypass(2.7, pair).bypass, false, 'frames after the cut return to the smooth pool');
-  const boundary = [0, 0, 0.075, 0.2];
+  const boundary = [0, 0, 0.042, 0.2];
   assert.equal(largeMotionBypass(1.6, boundary).bypass, false, 'threshold is strictly greater than maxFlowMae');
   assert.equal(largeMotionBypass(1.61, boundary).bypass, false);
   assert.equal(largeMotionBypass(2.6, boundary).bypass, true);

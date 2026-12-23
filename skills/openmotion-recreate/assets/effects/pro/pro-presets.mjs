@@ -46,7 +46,7 @@ export function applyPresetOverrides(options, o = {}) {
   if (o.sharpenAdd !== undefined) out.sharpenStrength = (out.sharpenStrength ?? 0) + o.sharpenAdd;
   // Healing can disable DOF outright (SHARPNESS_DROP). Parallel to multiply-style
   // bloom/exposure overrides these are absolute values, clamped to sane ranges.
-  for (const k of ['dofBlurRadius', 'dofAperture']) if (o[k] !== undefined) out[k] = Math.max(0, Number(o[k]) || 0);
+  for (const k of ['dofBlurRadius', 'dofAperture', 'zoomBlurStrength']) if (o[k] !== undefined) out[k] = Math.max(0, Number(o[k]) || 0);
   return out;
 }
 
@@ -264,10 +264,10 @@ export const PRO_PRESETS = {
   },
   godRaysGlow: {
     id: 'godRaysGlow', title: 'God Rays Glow',
-    description: "Strong top rim light, wide golden bloom and halation.",
+    description: "Restrained top rim light and soft highlight-only golden glow (threshold .90, bloom .14).",
     duration: 2.0,
     evaluate(p, _ctx = {}, overrides = {}) {
-      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1.02, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0, bloomThreshold: 0.84, bloomKnee: 0.18, bloomRadius: 1.35, bloomIntensity: 0.32, contrast: 0.3, saturation: 1.06, vignette: 0.22, grain: 0.008, wrapIntensity: 0.45, wrapSize: 0.03, wrapTint: [1, 0.86, 0.62], wrapMode: 'screen', halation: 0.3, rimIntensity: 0.45, rimTint: [1, 0.86, 0.62] }, overrides);
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1.02, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0, bloomThreshold: 0.90, bloomKnee: 0.06, bloomRadius: 1.0, bloomIntensity: 0.14, contrast: 0.3, saturation: 1.06, vignette: 0.22, grain: 0.008, wrapIntensity: 0.25, wrapSize: 0.03, wrapTint: [1, 0.86, 0.62], wrapMode: 'screen', halation: 0.08, rimIntensity: 0.3, rimTint: [1, 0.86, 0.62] }, overrides);
     },
   },
   dramaticSlowMo: {
@@ -280,10 +280,10 @@ export const PRO_PRESETS = {
   },
   anamorphicFlare: {
     id: 'anamorphicFlare', title: 'Anamorphic Flare',
-    description: "Anamorphic horizontal flares from swords, eyes and magic highlights.",
+    description: "Anamorphic horizontal flares from bright magic lines; soft .90-threshold bloom .14 keeps faces clear.",
     duration: 2.0,
     evaluate(p, _ctx = {}, overrides = {}) {
-      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1.01, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.004, distort: 0, bloomThreshold: 0.84, bloomKnee: 0.2, bloomRadius: 1.2, bloomIntensity: 0.30, contrast: 0.3, saturation: 1.06, vignette: 0.22, grain: 0.008, wrapIntensity: 0.45, wrapSize: 0.022, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen', anamorphicStreak: 0.78, halation: 0.25 }, overrides);
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1.01, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.004, distort: 0, bloomThreshold: 0.90, bloomKnee: 0.06, bloomRadius: 1.0, bloomIntensity: 0.14, contrast: 0.3, saturation: 1.06, vignette: 0.22, grain: 0.008, wrapIntensity: 0.25, wrapSize: 0.022, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen', anamorphicStreak: 0.45, halation: 0.08 }, overrides);
     },
   },
   goldenSunset: {

@@ -30,7 +30,7 @@ test('argument parser + run config: flags, defaults, paths and work-dir', () => 
   assert.equal(defaults.matting, 'auto');
   assert.equal(defaults.maxHeal, 3);
   assert.equal(defaults.upscale, 'off');
-  assert.equal(defaults.maxFlowMae, 0.075);
+  assert.equal(defaults.maxFlowMae, 0.042);
   assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--max-flow-mae', '0.05'])).maxFlowMae, 0.05);
   assert.throws(() => parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--max-flow-mae', '0']));
   const authored = buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--timeline', 'amv-plan.json', '--velocity-timeline', 'velocity.json']));
