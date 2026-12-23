@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PRO_PRESETS, applyPresetOverrides, applyStyleToTimeline, PRO_STYLES, cleanBeatEnergy, CLEAN_STRONG_BEAT_MIN } from '../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs';
+import { PRO_PRESETS, applyPresetOverrides, applyStyleToTimeline, PRO_STYLES, cleanBeatEnergy, CLEAN_STRONG_BEAT_MIN, PRESET_PRIORITY, resolveTimelineAt } from '../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs';
 import { parseProArgs, buildRunConfig, buildDefaultTimeline } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
 
 const all = Object.keys(PRO_PRESETS);
@@ -102,8 +102,8 @@ test('cleanAnimeEdit: native palette, gentle grade, rim/wrap/bloom, and snap zoo
   assert.equal(atBeat.bloomThreshold, 0.86); assert.equal(atBeat.bloomIntensity, 0.18);
   assert.ok(atBeat.wrapIntensity > 0.2 && atBeat.wrapSize > 0);
   assert.equal(atBeat.rimIntensity, 0.28);
-  assert.equal(atBeat.sharpenStrength, 0.10, 'Stage 21: SR-restored edges need only a light final sharpen');
-  assert.equal(atBeat.clarity, 0.08, 'Stage 21: do not double-sharpen the AI-restored line art');
+  assert.equal(atBeat.sharpenStrength, 0.10, 'Stage 22: native YouTube master keeps sharpen gentle');
+  assert.equal(atBeat.clarity, 0.10, 'Stage 22: clarity lowered to .10 for the clean native YouTube source');
   assert.ok(atBeat.zoom > 1.01 && atBeat.zoom <= 1.028 + 1e-9, 'subtle snap zoom on strong beat: ' + atBeat.zoom);
   const px = Math.hypot(atBeat.shakeX * 1920, atBeat.shakeY * 1080);
   assert.ok(px >= 4 && px <= 6.0001, '4–6 px micro-shake at 1080p: ' + px);
@@ -117,4 +117,26 @@ test('cleanAnimeEdit: native palette, gentle grade, rim/wrap/bloom, and snap zoo
   const styleMap = applyStyleToTimeline([{ preset: 'hardImpact', start: 0, end: 2, peak: 1, intensity: 0.9 }], 'cleanAnimeEdit');
   assert.equal(styleMap[0].preset, 'cleanAnimeEdit');
   assert.equal(styleMap[0].originalPreset, 'hardImpact');
+});
+
+test('Stage 22 AMV effects: .84 highlight-only glow, .25 parallax rim and flashImpact overlay priority', () => {
+  const flare: any = PRO_PRESETS.anamorphicFlare.evaluate(0.4, { width: 1920, height: 1080 });
+  const rays: any = PRO_PRESETS.godRaysGlow.evaluate(0.4, { width: 1920, height: 1080 });
+  const parallax: any = PRO_PRESETS.parallax25D.evaluate(0.4, { width: 1920, height: 1080 });
+  assert.equal(flare.bloomThreshold, 0.84);
+  assert.equal(rays.bloomThreshold, 0.84);
+  assert.ok(flare.bloomIntensity <= 0.35 && rays.bloomIntensity <= 0.35, 'soft highlight-only glow');
+  assert.ok(flare.anamorphicStreak > 0.5);
+  assert.equal(parallax.rimIntensity, 0.25);
+  assert.ok(PRO_PRESETS.parallax25D.evaluate(0.25, { width: 1920, height: 1080 }).zoom > PRO_PRESETS.parallax25D.evaluate(0.0, { width: 1920, height: 1080 }).zoom, 'expoOut push');
+  assert.ok(PRESET_PRIORITY.flashImpact > PRESET_PRIORITY.hardImpact);
+  const tl = [
+    { preset: 'cleanAnimeEdit', start: 0, end: 2, peak: 0, intensity: 1 },
+    { preset: 'hardImpact', start: 0.5, end: 1, peak: 0.5, intensity: 0.4 },
+    { preset: 'flashImpact', start: 0.6, end: 0.725, peak: 0.6, intensity: 1 },
+  ];
+  assert.equal(resolveTimelineAt(tl, 0.55).preset, 'hardImpact');
+  assert.equal(resolveTimelineAt(tl, 0.65).preset, 'flashImpact', '3-frame flash overlays the snap');
+  assert.equal(resolveTimelineAt(tl, 0.8).preset, 'hardImpact');
+  assert.equal(resolveTimelineAt(tl, 1.2).preset, 'cleanAnimeEdit');
 });

@@ -33,6 +33,9 @@ test('argument parser + run config: flags, defaults, paths and work-dir', () => 
   assert.equal(defaults.maxFlowMae, 0.075);
   assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--max-flow-mae', '0.05'])).maxFlowMae, 0.05);
   assert.throws(() => parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--max-flow-mae', '0']));
+  const authored = buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--timeline', 'amv-plan.json', '--velocity-timeline', 'velocity.json']));
+  assert.equal(authored.timeline, path.resolve('amv-plan.json'));
+  assert.equal(authored.velocityTimeline, path.resolve('velocity.json'));
   assert.ok(defaults.workDir.endsWith('b.work'));
   assert.equal(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--upscale', 'auto']).upscale, 'auto');
   assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--style', 'remaster'])).upscale, 'auto', 'remaster style enables the AI upscale stage');

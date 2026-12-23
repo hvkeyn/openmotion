@@ -29,6 +29,7 @@ test('Stage 21 upscale stage lives in the Pro pipeline and uses cache.upscaleSig
   assert.match(src, /cache\.upscaleSig = upscaleSig/);
   assert.match(src, /upscaleCacheSignature\(\{ video: fileSig\(video\), fps, width,/);
   assert.match(src, /videoForUpscale/);
-  assert.match(src, /intermediateLossless: Boolean\(upscaleInfo\)/);
+  assert.match(src, /const losslessIntermediate = Boolean\(upscaleInfo\) \|\| Boolean\(config\.timeline\)/);
+  assert.equal((src.match(/intermediateLossless: losslessIntermediate/g) || []).length, 2);
   assert.ok(defaultUpscalerPaths().exe.endsWith('realesrgan-ncnn-vulkan.exe'));
 });

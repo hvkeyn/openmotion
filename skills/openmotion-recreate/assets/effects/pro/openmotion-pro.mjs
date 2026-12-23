@@ -2,7 +2,8 @@
 /** openmotion-pro.mjs вЂ” one-command end-to-end ProCompositor pipeline.
  * audio analysis -> layer matting (optional) -> preset timeline -> WebGL2 render -> pro-QA -> self-heal -> audio mux.
  * CLI: node openmotion-pro.mjs --video <clip.mp4> [--audio <track>] --out <result.mp4> [--fps 30] [--width 1280]
- *        [--matting auto|none] [--max-heal 3] [--work-dir <dir>] [--model isnet-anime] [--upscale auto|off] [--check-deps] [--dry-run] */
+ *        [--matting auto|none] [--max-heal 3] [--work-dir <dir>] [--model isnet-anime] [--upscale auto|off]
+ *        [--timeline <montage-plan.json>] [--velocity-timeline <audio-timeline.json>] [--check-deps] [--dry-run] */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
@@ -38,7 +39,7 @@ export function resolveRenderTempDir(workDir, { minFreeGB = 5, tmpdirPath = tmpd
 
 export function parseProArgs(argv) {
   const out = { video: null, audio: null, out: null, fps: 30, width: 1280, matting: 'auto', maxHeal: 3, workDir: null,
-    model: null, python: null, rife: null, style: 'default', velocity: 'off', upscale: 'off', slowmoFactor: 0.3, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, customBg: null, midTexture: null, rim: null, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false };
+    model: null, python: null, rife: null, style: 'default', velocity: 'off', upscale: 'off', slowmoFactor: 0.3, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, timeline: null, velocityTimeline: null, customBg: null, midTexture: null, rim: null, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false };
   const map = { '--video': 'video', '--audio': 'audio', '--out': 'out', '--work-dir': 'workDir', '--model': 'model', '--python': 'python', '--rife': 'rife' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -60,6 +61,8 @@ export function parseProArgs(argv) {
     else if (a === '--start') out.start = Number(argv[++i]);
     else if (a === '--duration') out.duration = Number(argv[++i]);
     else if (a === '--preset') out.preset = argv[++i];
+    else if (a === '--timeline') out.timeline = argv[++i];
+    else if (a === '--velocity-timeline') out.velocityTimeline = argv[++i];
     else if (a === '--custom-bg') out.customBg = argv[++i];
     else if (a === '--mid-texture') out.midTexture = argv[++i];
     else if (a === '--rim') out.rim = Number(argv[++i]);
@@ -90,6 +93,7 @@ export function buildRunConfig(args) {
     matting: args.matting ?? 'auto', maxHeal: args.maxHeal ?? 3, model: args.model || 'auto', style: args.style || 'default',
     velocity: args.velocity || 'off', upscale: args.style === 'remaster' ? 'auto' : (args.upscale ?? 'off'), slowmoFactor: args.slowmoFactor ?? 0.3, maxFlowMae: args.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE,
     start: args.start ?? null, duration: args.duration ?? null, preset: args.preset ?? null,
+    timeline: args.timeline ? path.resolve(args.timeline) : null, velocityTimeline: args.velocityTimeline ? path.resolve(args.velocityTimeline) : null,
     customBg: args.customBg ? path.resolve(args.customBg) : null, midTexture: args.midTexture ? path.resolve(args.midTexture) : null, rim: args.rim ?? null,
     dryRun: Boolean(args.dryRun), noCache: Boolean(args.noCache), noDedupe: Boolean(args.noDedupe), noLetterbox: Boolean(args.noLetterbox) };
 }
@@ -348,22 +352,26 @@ export async function runPipeline(config) {
     }
     videoForUpscale = upscaleVideoPath;
   }
+  // An authored montage timeline is a fidelity-critical master too: keep the
+  // RIFE intermediate lossless, like the Real-ESRGAN path.
+  const losslessIntermediate = Boolean(upscaleInfo) || Boolean(config.timeline);
   let videoForLayers = videoForUpscale, velocityInfo = null;
   if ((config.velocity || 'off') === 'auto') {
     const tlFileEarly = path.join(workDir, 'audio-timeline.json');
     let vt;
-    if (audioSource) {
+    if (config.velocityTimeline) vt = JSON.parse(readFileSync(config.velocityTimeline, 'utf8'));
+    else if (audioSource) {
       if (cache.velocityTimelineSig === fileSig(audioSource) && existsSync(tlFileEarly)) vt = JSON.parse(readFileSync(tlFileEarly, 'utf8'));
       else { vt = buildAudioTimeline(analyzeAudio(decodeAudio(audioSource, ffmpeg), 44100)); vt.audioSource = audioSource; vt.default = false; writeFileSync(tlFileEarly, JSON.stringify(vt, null, 1)); cache.velocityTimelineSig = fileSig(audioSource); }
     } else vt = buildDefaultTimeline(Number(probe?.format?.duration || 3));
     const rifeSig = rifeCacheSignature({ video: fileSig(videoForUpscale), fps, width, slowmoFactor: config.slowmoFactor ?? 0.3, dedup: DEFAULT_DEDUP_THRESHOLD,
-      dedupe: !config.noDedupe, minRampGap: 1.2, ...RIFE_RAMP_PACING, maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, factor: 4, intermediateLossless: Boolean(upscaleInfo),
+      dedupe: !config.noDedupe, minRampGap: 1.2, ...RIFE_RAMP_PACING, maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, factor: 4, intermediateLossless: losslessIntermediate,
       peaks: (vt.timeline || []).map(e => e.preset + ':' + e.peak).join(',') });
     const rifeDir = path.join(workDir, 'retime'), rifePlan = path.join(rifeDir, 'rife-plan.json');
     if (cache.rifeSig === rifeSig && existsSync(path.join(rifeDir, 'retimed.mp4')) && existsSync(rifePlan)) velocityInfo = JSON.parse(readFileSync(rifePlan, 'utf8'));
     else {
       const r = await retimeWithRife({ video: videoForUpscale, audioTimeline: vt, outDir: rifeDir, fps, slowmoFactor: config.slowmoFactor ?? 0.3,
-        dedupThreshold: DEFAULT_DEDUP_THRESHOLD, dedupe: !config.noDedupe, factor: 4, maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, intermediateLossless: Boolean(upscaleInfo), ffmpeg });
+        dedupThreshold: DEFAULT_DEDUP_THRESHOLD, dedupe: !config.noDedupe, factor: 4, maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, intermediateLossless: losslessIntermediate, ffmpeg });
       velocityInfo = r.plan; cache.rifeSig = rifeSig; writeFileSync(cacheFile, JSON.stringify(cache, null, 1));
       console.log(`RIFE retime: ${r.frameCount} frames, unique ${r.uniqueFrames}, duplicates ${r.duplicateFrames}, pool ${r.poolCount}`);
     }
@@ -411,7 +419,8 @@ export async function runPipeline(config) {
   const audioSig = sha([fileSig(audioSource || 'none'), fps, width, frames].join('|')).slice(0, 16);
   const tlFile = path.join(workDir, 'audio-timeline.json');
   let timelineData;
-  if (cache.audioSig === audioSig && existsSync(tlFile)) timelineData = JSON.parse(readFileSync(tlFile, 'utf8'));
+  if (config.timeline) timelineData = JSON.parse(readFileSync(config.timeline, 'utf8'));
+  else if (cache.audioSig === audioSig && existsSync(tlFile)) timelineData = JSON.parse(readFileSync(tlFile, 'utf8'));
   else {
     if (audioSource) { const samples = decodeAudio(audioSource, ffmpeg); const analysis = analyzeAudio(samples, 44100); timelineData = buildAudioTimeline(analysis); timelineData.audioSource = audioSource; timelineData.default = false; }
     else timelineData = buildDefaultTimeline(duration);
@@ -429,7 +438,8 @@ export async function runPipeline(config) {
     const dest = path.join(metaDir, base + ext); copyFileSync(file, dest); return 'pro/' + base + ext; };
   const customBgRel = assetCopy(config.customBg, 'customBg'); const midRel = assetCopy(config.midTexture, 'midTexture');
   const history = [];
-  const result = await renderWithSelfHealing({ maxIterations: maxHeal, initialOverrides: {}, onIteration: entry => {
+  const authoredOverrides = config.timeline && timelineData.overrides && typeof timelineData.overrides === 'object' ? timelineData.overrides : {};
+  const result = await renderWithSelfHealing({ maxIterations: maxHeal, initialOverrides: authoredOverrides, onIteration: entry => {
       history.push(entry); writeFileSync(path.join(workDir, 'heal-history.json'), JSON.stringify(history, null, 1)); },
     render: (overrides, iteration) => {
       writeFileSync(path.join(siteDir, 'index.html'), buildSceneHtml({ timeline, overrides, fps, frames, width: W, height: H, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox) }));
@@ -463,7 +473,8 @@ export async function runPipeline(config) {
   const manifest = { schema: PRO_RUN_SCHEMA, createdAt: new Date().toISOString(),
     input: { video, audio: audioSource, audioSource: audioSource ? (config.audio ? 'file' : 'video-track') : 'none' },
     config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null, noDedupe: Boolean(config.noDedupe), noLetterbox: Boolean(config.noLetterbox), upscale: config.upscale || 'off', maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE },
-    timeline: { path: 'audio-timeline.json', trimmedPath: 'audio-timeline-trimmed.json', default: Boolean(timelineData.default), entries: timeline.length, presetCounts },
+    timeline: { path: 'audio-timeline.json', trimmedPath: 'audio-timeline-trimmed.json', default: Boolean(timelineData.default), entries: timeline.length, presetCounts,
+      authored: config.timeline ?? null, velocityTimeline: config.velocityTimeline ?? null },
     matting: layers ? { manifest: 'matting/layers-manifest.json', backend: layers.backend, alphaMean: layers.alphaMean, boundaryConfidence: layers.boundaryConfidence ?? null, dofEligible: maskConfidence?.clear ?? false } : null,
     qa: { reportPath: 'qa/qa-report.json', finalReportPath: 'qa-report-final.json', summary: result.report?.summary ?? null,
       presets: Object.fromEntries(Object.entries(result.report?.presets ?? {}).map(([k, v]) => [k, { status: v.status, codes: v.codes }])) },

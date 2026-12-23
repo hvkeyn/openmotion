@@ -140,7 +140,7 @@ export const PRO_PRESETS = {
         contrast: 0.32, saturation: 1.05, vignette: 0.3, grain: 0.012,
         ...wrapBase, wrapIntensity: 0.5, wrapSize: 0.026,
         dofFocusDistance: focus, dofBlurRadius: 14, dofAperture: 12, dofBgDepth: 1,
-        bgParallaxScale: 0.93, fgScale: 1.08, fgOffset: [0, 0.012], rimIntensity: 0.3,
+        bgParallaxScale: 0.93, fgScale: 1.08, fgOffset: [0, 0.012], rimIntensity: 0.25,
       }, overrides);
     },
   },
@@ -267,7 +267,7 @@ export const PRO_PRESETS = {
     description: "Strong top rim light, wide golden bloom and halation.",
     duration: 2.0,
     evaluate(p, _ctx = {}, overrides = {}) {
-      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1.02, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0, bloomThreshold: 0.52, bloomKnee: 0.3, bloomRadius: 1.5, bloomIntensity: 0.6, contrast: 0.3, saturation: 1.06, vignette: 0.22, grain: 0.008, wrapIntensity: 0.6, wrapSize: 0.03, wrapTint: [1, 0.86, 0.62], wrapMode: 'screen', halation: 0.55, rimIntensity: 0.65, rimTint: [1, 0.86, 0.62] }, overrides);
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1.02, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0, bloomThreshold: 0.84, bloomKnee: 0.18, bloomRadius: 1.35, bloomIntensity: 0.32, contrast: 0.3, saturation: 1.06, vignette: 0.22, grain: 0.008, wrapIntensity: 0.45, wrapSize: 0.03, wrapTint: [1, 0.86, 0.62], wrapMode: 'screen', halation: 0.3, rimIntensity: 0.45, rimTint: [1, 0.86, 0.62] }, overrides);
     },
   },
   dramaticSlowMo: {
@@ -283,7 +283,7 @@ export const PRO_PRESETS = {
     description: "Anamorphic horizontal flares from swords, eyes and magic highlights.",
     duration: 2.0,
     evaluate(p, _ctx = {}, overrides = {}) {
-      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1.01, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.004, distort: 0, bloomThreshold: 0.58, bloomKnee: 0.2, bloomRadius: 1.2, bloomIntensity: 0.45, contrast: 0.3, saturation: 1.06, vignette: 0.22, grain: 0.008, wrapIntensity: 0.45, wrapSize: 0.022, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen', anamorphicStreak: 0.85, halation: 0.3 }, overrides);
+      return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1.01, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.004, distort: 0, bloomThreshold: 0.84, bloomKnee: 0.2, bloomRadius: 1.2, bloomIntensity: 0.30, contrast: 0.3, saturation: 1.06, vignette: 0.22, grain: 0.008, wrapIntensity: 0.45, wrapSize: 0.022, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen', anamorphicStreak: 0.78, halation: 0.25 }, overrides);
     },
   },
   goldenSunset: {
@@ -340,9 +340,9 @@ export const PRO_PRESETS = {
         contrast: 0.0, blackLift: 0.015, saturation: 1.12, vignette: 0.1, grain: 0.0,
         wrapSize: 0.024, wrapIntensity: 0.45, wrapTint: [1, 1, 1], wrapMode: 'screen',
         rimIntensity: 0.28, rimTint: [1, 1, 1],
-        // Stage 21: realesr-animevideov3 restores the line art; keep the old
-        // pre-SR sharpening low so the network's edges are not double-sharpened.
-        sharpenStrength: 0.10, clarity: 0.08, halation: 0, anamorphicStreak: 0,
+        // Native 1080p source / restored line art: keep sharpening gentle so
+        // compression texture is not amplified (Stage 22 YouTube master).
+        sharpenStrength: 0.10, clarity: 0.10, halation: 0, anamorphicStreak: 0,
         zoomBlurStrength: 0, spinBlurAngle: 0, letterboxRatio: 0, colorLutPreset: 'none',
       }, overrides);
     },
@@ -359,7 +359,9 @@ export function applyStyleToTimeline(timeline, style = 'default') {
   return timeline.map(entry => ({ ...entry, originalPreset: entry.preset, preset }));
 }
 
-export const PRESET_PRIORITY = { hardImpact: 4, neonAnime: 3, parallax25D: 2, smoothFlow: 1, cyberpunkChromatic: 2, vhsRetro: 1.5, softRomantic: 1.5 };
+// flashImpact is a short additive exposure accent: it may overlay any base look
+// (for example a hardImpact snap or a whipZoomIn/Out pair) for its 2–3 frames.
+export const PRESET_PRIORITY = { flashImpact: 8, hardImpact: 4, neonAnime: 3, parallax25D: 2, smoothFlow: 1, cyberpunkChromatic: 2, vhsRetro: 1.5, softRomantic: 1.5 };
 
 /** Resolve the active timeline entry at time t (overlapping entries: highest priority wins). */
 export function resolveTimelineAt(timeline, t, fallback = { preset: 'parallax25D', start: 0, end: 1e9, peak: 0, intensity: 0.5, triggerBand: 'none' }) {
