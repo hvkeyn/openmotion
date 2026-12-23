@@ -129,6 +129,23 @@ def temporal_smooth(alphas, lumas, weight=0.25):
     return out
 
 
+def calibrate_alpha(alpha, low=0.08, high=0.85):
+    """Turn a probabilistic isnet map into an opaque cut-out interior.
+
+    rembg's isnet-anime usually gives 0.55–0.9 confidence inside a character,
+    not 1.0. Compositing that raw map over a clean plate lets the old plate
+    show through the face and looks like motion blur. A fixed smoothstep
+    calibration keeps the antialiased boundary while making the interior solid
+    A wider 0.08..0.85 confidence range avoids a stair-stepped hard edge; a
+    1-px erosion trims the colour-fringe ring and a 0.8 px blur smooths it.
+    """
+    t = np.clip((alpha.astype(np.float32) - low) / (high - low), 0.0, 1.0)
+    a = t * t * (3.0 - 2.0 * t)
+    a = cv2.erode(a.astype(np.float32), np.ones((3, 3), np.uint8))
+    a = cv2.GaussianBlur(a, (0, 0), 0.8)
+    return np.clip(a, 0.0, 1.0)
+
+
 def clean_plate(img, alpha, dilate_px=10):
     """Inpaint the dilated foreground area -> a clean background plate (no character ghosting)."""
     h, w = img.shape[:2]
@@ -212,6 +229,7 @@ def main():
     for index, file in enumerate(files):
         img = cv2.imread(str(file), cv2.IMREAD_COLOR)
         alpha = guided_filter_alpha(img, alphas[index]) if name == 'grabcut' else alphas[index]
+        alpha = calibrate_alpha(alpha)
         boundary_scores.append(boundary_confidence(alpha))
         rgba = np.dstack([img, (np.clip(alpha, 0, 1) * 255).astype(np.uint8)])
         stem = 'frame-%04d' % (index + 1)

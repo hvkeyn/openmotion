@@ -94,7 +94,15 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
       comp3.render({ ...base }); const flareBase = maxOutside();
       comp3.render({ ...base, halation: 0.8 }); const flareHalation = maxOutside();
       comp3.render({ ...base, anamorphicStreak: 1.0 }); const flareStreak = maxOutside();
-      return { plain, wrapped, withMid, patternPlain, patternSharp, patternLut, flareBase, flareHalation, flareStreak };
+      // Stage 18: full-size passes and hard 4 px blur budget (zoom blur + camera-delta motion blur).
+      comp.render({ ...base, zoomBlurStrength: 0.9 }); const zoomCap = comp.lastFrame;
+      comp.render({ ...base, motionBlur: true, cameraDelta: { zoom: 0.35, rotate: 4, shakeX: 0.05, shakeY: 0.05 } }); const motionCap = comp.lastFrame;
+      comp2.render({ ...base, motionBlur: true, cameraDelta: { zoom: 0.2, rotate: 2, shakeX: 0.02, shakeY: 0.02 } });
+      rd = readPixels(); const motionFg = rd(60, 40);
+      // Stage 19: native-background mode uses the frame as-is + matte as a control mask only.
+      comp3.render({ ...base, maskOnly: true }); const maskOnlyLast = comp3.lastFrame.maskOnly; rd = readPixels(); const maskOnlyInterior = rd(70, 45);
+      return { plain, wrapped, withMid, patternPlain, patternSharp, patternLut, flareBase, flareHalation, flareStreak, zoomCap, motionCap, motionFg,
+        maskOnlyLast, maskOnlyInterior };
     });
 
     // 1) Orientation: the DOM top-left quadrant of the source must stay top-left after the WebGL pass.
@@ -121,6 +129,22 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
     assert.equal(result.flareBase, 0, 'black BG + white FG must have no external glow without halation/streak');
     assert.ok(result.flareHalation > 2, 'halation should read the FG and paint glow around it: ' + result.flareHalation);
     assert.ok(result.flareStreak > 2, 'anamorphic streak should read the FG: ' + result.flareStreak);
+    // 8) Stage 18: all passes stay at native canvas size; blur kernels get a hard 4 px budget.
+    assert.deepEqual(result.zoomCap.scene, { width: 160, height: 100 });
+    assert.deepEqual(result.zoomCap.final, { width: 160, height: 100 });
+    assert.deepEqual(result.zoomCap.canvas, { width: 160, height: 100 });
+    assert.equal(result.zoomCap.zoomBlur.requested, 0.9);
+    assert.ok(result.zoomCap.zoomBlur.applied > 0 && result.zoomCap.zoomBlur.applied < result.zoomCap.zoomBlur.requested, 'zoom blur strength must be clamped: ' + JSON.stringify(result.zoomCap.zoomBlur));
+    assert.ok(result.zoomCap.zoomBlur.appliedRadiusPx <= 4.0001, 'zoom blur radius budget: ' + result.zoomCap.zoomBlur.appliedRadiusPx);
+    assert.ok(result.motionCap.motionBlur.requestedShiftPx > 4, 'huge camera delta would previously blur far beyond 4 px');
+    assert.ok(result.motionCap.motionBlur.appliedShiftPx <= 4.0001, 'motion blur radius budget: ' + result.motionCap.motionBlur.appliedShiftPx);
+    assert.deepEqual(result.motionCap.scene, { width: 160, height: 100 });
+    assert.deepEqual(result.motionCap.final, { width: 160, height: 100 });
+    // The cut-out FG interior must not be smeared by the background motion blur.
+    assert.ok(result.motionFg[0] > 150 && Math.abs(result.motionFg[0] - result.motionFg[1]) < 5, 'FG interior stays sharp during camera motion: ' + result.motionFg);
+    // 9) Stage 19 native mode: never substitute a test FG color; matte only gates local effects.
+    assert.equal(result.maskOnlyLast, true);
+    assert.ok(result.maskOnlyInterior[0] < 20, 'maskOnly must keep original background inside the mask, not replace it with the FG texture: ' + result.maskOnlyInterior);
   } finally {
     if (browser) await browser.close();
     await new Promise<void>(resolve => server.close(() => resolve()));

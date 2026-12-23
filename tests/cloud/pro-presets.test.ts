@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PRO_PRESETS, applyPresetOverrides, applyStyleToTimeline, PRO_STYLES } from '../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs';
+import { PRO_PRESETS, applyPresetOverrides, applyStyleToTimeline, PRO_STYLES, cleanBeatEnergy, CLEAN_STRONG_BEAT_MIN } from '../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs';
 import { parseProArgs, buildRunConfig, buildDefaultTimeline } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
 
 const all = Object.keys(PRO_PRESETS);
@@ -72,9 +72,9 @@ test('style flag maps timeline entries to the themed preset and is validated', (
 });
 
 
-test('expanded library: 22 presets, new shader filters and no over-bright bloom presets', () => {
-  assert.equal(Object.keys(PRO_PRESETS).length, 22);
-  for (const name of ['bassDropShake','whipZoomIn','whipZoomOut','spinTransition','flashImpact','digitalGlitch','darkPhonk','crtDatamosh','epicTrailer','godRaysGlow','dramaticSlowMo','anamorphicFlare','goldenSunset','dreamyAnime','animeRemaster']) assert.ok((PRO_PRESETS as any)[name], name);
+test('expanded library: 23 presets, new shader filters and no over-bright bloom presets', () => {
+  assert.equal(Object.keys(PRO_PRESETS).length, 23);
+  for (const name of ['bassDropShake','whipZoomIn','whipZoomOut','spinTransition','flashImpact','digitalGlitch','darkPhonk','crtDatamosh','epicTrailer','godRaysGlow','dramaticSlowMo','anamorphicFlare','goldenSunset','dreamyAnime','animeRemaster','cleanAnimeEdit']) assert.ok((PRO_PRESETS as any)[name], name);
   const fields = ['sharpenStrength','clarity','halation','anamorphicStreak','glitchAmount','rgbSplitDir','zoomBlurStrength','spinBlurAngle','letterboxRatio','colorLutPreset'];
   for (const name of Object.keys(PRO_PRESETS)) {
     const o: any = (PRO_PRESETS as any)[name].evaluate(0.4, { width: 1280, height: 720 });
@@ -86,4 +86,32 @@ test('expanded library: 22 presets, new shader filters and no over-bright bloom 
   assert.ok((PRO_PRESETS.epicTrailer.evaluate(0.4, { width: 1280, height: 720 }) as any).letterboxRatio === 2.39);
   assert.ok((PRO_PRESETS.darkPhonk.evaluate(0.4, { width: 1280, height: 720 }) as any).colorLutPreset === 'bleachBypass');
   assert.ok(PRO_STYLES.includes('epic' as any) && PRO_STYLES.includes('action' as any) && PRO_STYLES.includes('glitch' as any) && PRO_STYLES.includes('remaster' as any));
+  assert.ok(PRO_STYLES.includes('cleanAnimeEdit' as any));
+});
+
+test('cleanAnimeEdit: native palette, gentle grade, rim/wrap/bloom, and snap zoom + micro-shake only on strong beats', () => {
+  const beats = [{ t: 1.254, intensity: 0.45 }, { t: 6.118, intensity: 0.88 }, { t: 6.734, intensity: 0.94 }];
+  const atBeat: any = (PRO_PRESETS.cleanAnimeEdit as any).evaluate(0.1, { width: 1920, height: 1080, time: 6.125, strongBeats: beats });
+  assert.equal(atBeat.colorLutPreset, 'none');
+  assert.equal(atBeat.halation, 0); assert.equal(atBeat.anamorphicStreak, 0);
+  assert.equal(atBeat.letterboxRatio, 0); assert.equal(atBeat.zoomBlurStrength, 0);
+  assert.equal(atBeat.contrast, 0.08); assert.equal(atBeat.saturation, 1.12);
+  assert.ok(atBeat.contrast > 0 && atBeat.contrast <= 0.12, 'light S-curve mix (equals 1.08x photo contrast, not a full clamp curve)');
+  assert.equal(atBeat.grain, 0.0, 'cleanAnimeEdit must add zero synthetic film grain');
+  assert.equal(atBeat.bloomThreshold, 0.72); assert.equal(atBeat.bloomIntensity, 0.25);
+  assert.ok(atBeat.wrapIntensity > 0.2 && atBeat.wrapSize > 0);
+  assert.equal(atBeat.rimIntensity, 0.28);
+  assert.ok(atBeat.zoom > 1.01 && atBeat.zoom <= 1.028 + 1e-9, 'subtle snap zoom on strong beat: ' + atBeat.zoom);
+  const px = Math.hypot(atBeat.shakeX * 1920, atBeat.shakeY * 1080);
+  assert.ok(px >= 4 && px <= 6.0001, '4–6 px micro-shake at 1080p: ' + px);
+  const weak: any = (PRO_PRESETS.cleanAnimeEdit as any).evaluate(0.1, { width: 1920, height: 1080, time: 1.26, strongBeats: beats });
+  assert.equal(weak.zoom, 1); assert.equal(weak.shakeX, 0); assert.equal(weak.shakeY, 0);
+  const calm: any = (PRO_PRESETS.cleanAnimeEdit as any).evaluate(0.1, { width: 1920, height: 1080, time: 3.2, strongBeats: beats });
+  assert.equal(calm.zoom, 1); assert.equal(calm.shakeX, 0); assert.equal(calm.shakeY, 0);
+  assert.equal(cleanBeatEnergy(6.118, [{ t: 6.118, intensity: 0.45 }]), 0, 'weak drops never gate effects');
+  assert.ok(cleanBeatEnergy(6.118, beats) > 0.9);
+  assert.equal(CLEAN_STRONG_BEAT_MIN, 0.75);
+  const styleMap = applyStyleToTimeline([{ preset: 'hardImpact', start: 0, end: 2, peak: 1, intensity: 0.9 }], 'cleanAnimeEdit');
+  assert.equal(styleMap[0].preset, 'cleanAnimeEdit');
+  assert.equal(styleMap[0].originalPreset, 'hardImpact');
 });

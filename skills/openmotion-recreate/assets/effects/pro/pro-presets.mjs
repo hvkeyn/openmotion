@@ -5,6 +5,24 @@ import { EASES, shakeSample, clamp01 } from './pro-math.mjs';
 
 const wrapBase = { wrapSize: 0.02, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen' };
 const gradeBase = { contrast: 0.3, saturation: 1.06, vignette: 0.25, grain: 0.008 };
+export const CLEAN_STRONG_BEAT_MIN = 0.75;
+
+/** 0 outside real strong beats; one short snap envelope per chosen beat.
+ *  Time is absolute output time, so a styled timeline's overlaps cannot hide a
+ *  beat or create shake on the weak 0.39–0.47 hits. */
+export function cleanBeatEnergy(time, beats = []) {
+  let energy = 0;
+  for (const beat of beats) {
+    const at = typeof beat === 'number' ? beat : Number(beat?.t ?? beat?.peak);
+    const intensity = typeof beat === 'number' ? 1 : Number(beat?.intensity ?? 0);
+    if (!Number.isFinite(at) || intensity < CLEAN_STRONG_BEAT_MIN) continue;
+    const dt = time - at;
+    if (dt < -0.05 || dt > 0.32) continue;
+    const env = dt < 0 ? EASES.snap(clamp01(1 + dt / 0.05)) : 1 - EASES.expoOut(clamp01(dt / 0.32));
+    energy = Math.max(energy, env);
+  }
+  return clamp01(energy);
+}
 
 /** Apply a heal override object without mutating the preset defaults. */
 export function applyPresetOverrides(options, o = {}) {
@@ -292,10 +310,45 @@ export const PRO_PRESETS = {
       return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0, bloomThreshold: 0.82, bloomKnee: 0.12, bloomRadius: 1, bloomIntensity: 0.1, contrast: 0.18, saturation: 1.06, vignette: 0.05, grain: 0.004, wrapIntensity: 0.15, wrapSize: 0.015, wrapTint: [1, 1, 1], wrapMode: 'screen', sharpenStrength: 0.6, clarity: 0.4, debandStrength: 0.4 }, overrides);
     },
   },
+  cleanAnimeEdit: {
+    id: 'cleanAnimeEdit', title: 'Clean Anime Edit',
+    description: 'Native anime palette, gentle S-contrast, fine rim/wrap and thresholded bloom; snap zoom and 4–6 px micro-shake only on strong beats.',
+    duration: 2.0,
+    evaluate(p, { width = 960, height = 540, time = 0, strongBeats = null } = {}, overrides = {}) {
+      const beats = Array.isArray(strongBeats) ? strongBeats : [];
+      const energy = beats.length ? cleanBeatEnergy(time, beats) : 0;
+      const pxScale = width / 1920;
+      let sx = 0, sy = 0;
+      for (const beat of beats) {
+        const at = Number(typeof beat === 'number' ? beat : beat?.t ?? beat?.peak), strength = Number(typeof beat === 'number' ? 1 : beat?.intensity ?? 0);
+        const tau = time - at;
+        if (!Number.isFinite(at) || strength < CLEAN_STRONG_BEAT_MIN || tau < 0 || tau > 0.34) continue;
+        const unit = shakeSample(time, { at, amplitudePx: 1, rotationDeg: 0, frequency: 10, decay: 0, octaves: 2, seed: 18 });
+        const unitLength = Math.hypot(unit.x, unit.y);
+        // Normalise the noise direction and own the 4–6 px amplitude budget.
+        const amplitude = (4.5 + 1.5 * clamp01((strength - CLEAN_STRONG_BEAT_MIN) / 0.2)) * pxScale * Math.exp(-6 * tau);
+        if (unitLength > 1e-6) { sx += unit.x / unitLength * amplitude; sy += unit.y / unitLength * amplitude; }
+      }
+      const magnitude = Math.hypot(sx, sy), maxShake = 6 * pxScale;
+      if (magnitude > maxShake && magnitude > 0) { sx *= maxShake / magnitude; sy *= maxShake / magnitude; }
+      return applyPresetOverrides({
+        ...gradeBase, ...wrapBase, zoom: 1 + 0.028 * energy, rotate: 0,
+        shakeX: sx / Math.max(1, width), shakeY: sy / Math.max(1, height), chroma: 0, distort: 0,
+        bloomThreshold: 0.72, bloomKnee: 0.18, bloomRadius: 1, bloomIntensity: 0.25,
+        // uContrast is the S-curve mix amount, not a photo-slider multiplier:
+        // 0.08 reproduces a light 1.08× contrast without crushing native shadows.
+        contrast: 0.08, saturation: 1.12, vignette: 0.1, grain: 0.0,
+        wrapSize: 0.024, wrapIntensity: 0.45, wrapTint: [1, 1, 1], wrapMode: 'screen',
+        rimIntensity: 0.28, rimTint: [1, 1, 1],
+        sharpenStrength: 0.65, clarity: 0.18, halation: 0, anamorphicStreak: 0,
+        zoomBlurStrength: 0, spinBlurAngle: 0, letterboxRatio: 0, colorLutPreset: 'none',
+      }, overrides);
+    },
+  },
 };
 
-export const PRO_STYLES = ['default', 'cyberpunk', 'vhs', 'romantic', 'epic', 'action', 'glitch', 'remaster'];
-const STYLE_PRESET = { cyberpunk: 'cyberpunkChromatic', vhs: 'vhsRetro', romantic: 'softRomantic', epic: 'epicTrailer', action: 'bassDropShake', glitch: 'digitalGlitch', remaster: 'animeRemaster' };
+export const PRO_STYLES = ['default', 'cyberpunk', 'vhs', 'romantic', 'epic', 'action', 'glitch', 'remaster', 'cleanAnimeEdit'];
+const STYLE_PRESET = { cyberpunk: 'cyberpunkChromatic', vhs: 'vhsRetro', romantic: 'softRomantic', epic: 'epicTrailer', action: 'bassDropShake', glitch: 'digitalGlitch', remaster: 'animeRemaster', cleanAnimeEdit: 'cleanAnimeEdit' };
 
 /** Apply a style flag: maps every timeline entry to that theme preset (default = unchanged). */
 export function applyStyleToTimeline(timeline, style = 'default') {

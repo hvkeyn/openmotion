@@ -21,7 +21,7 @@ uniform sampler2D uA, uB, uFg;
 uniform float uHasFg;
 uniform float uFgScale; uniform vec2 uFgOffset;
 uniform vec2 uResolution, uShake, uMbShake;
-uniform float uMix, uZoom, uRotate, uChroma, uDistort, uMbZoom, uMbRotate, uMbSamples;
+uniform float uMix, uMaskOnly, uZoom, uRotate, uChroma, uDistort, uMbZoom, uMbRotate, uMbSamples;
 out vec4 outColor;
 
 vec2 mirrorUv(vec2 uv) { vec2 t = mod(uv, 2.0); return 1.0 - abs(1.0 - t); }
@@ -51,7 +51,12 @@ void main() {
     col += sceneAt(uv, uZoom - uMbZoom * (1.0 - f), uRotate - uMbRotate * (1.0 - f), uShake - uMbShake * (1.0 - f));
   }
   col /= float(count);
-  outColor = vec4(pow(max(col, 0.0), vec3(2.2)), uHasFg > 0.5 ? texture(uFg, fgUv(uv)).a : 0.0);
+  // Native-background mode (uMaskOnly): the matte is control data for the full original
+  // frame, so it must follow the same camera transform as that frame. In layered mode
+  // it stays on its layer registration (fgUv).
+  float maskA = 0.0;
+  if (uHasFg > 0.5) maskA = texture(uFg, uMaskOnly > 0.5 ? sceneUv(uv, uZoom, uRotate, uShake) : fgUv(uv)).a;
+  outColor = vec4(pow(max(col, 0.0), vec3(2.2)), maskA);
 }`;
 
 const DOWN_FRAG = `#version 300 es
@@ -91,7 +96,7 @@ const FINAL_FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D uScene, uBloom, uFg, uWrapNarrow, uWrapWide, uMid;
 uniform vec2 uResolution;
-uniform float uBloomIntensity, uHasFg, uWrapSize, uWrapIntensity, uWrapMode;
+uniform float uBloomIntensity, uHasFg, uMaskOnly, uWrapSize, uWrapIntensity, uWrapMode;
 uniform float uDofPx, uWrapMix, uExposure;
 uniform float uScanlineStrength, uScanlineCount, uChromaBleed, uRetroJitter, uVignetteWarmth, uBlackLift;
 uniform float uHasMid, uFgScale, uRimIntensity;
@@ -119,16 +124,23 @@ vec2 fgUv(vec2 uv) { return (uv - 0.5 - uFgOffset) / uFgScale + 0.5; }
 vec3 compositeAt(vec2 uv) {
   vec3 bg = texture(uScene, uv).rgb + texture(uBloom, uv).rgb * uBloomIntensity;
   if (uHasFg > 0.5) {
-    vec4 f = texture(uFg, fgUv(uv)); float fa = clamp(f.a, 0.0, 1.0);
-    vec3 fg = pow(max(f.rgb, 0.0), vec3(2.2));
+    float fa; vec3 fg = vec3(0.0);
+    if (uMaskOnly > 0.5) fa = clamp(texture(uScene, uv).a, 0.0, 1.0);
+    else { vec4 f = texture(uFg, fgUv(uv)); fa = clamp(f.a, 0.0, 1.0); fg = pow(max(f.rgb, 0.0), vec3(2.2)); }
     vec4 narrow = texture(uWrapNarrow, uv), wide = texture(uWrapWide, uv);
     vec4 blurred = mix(narrow, wide, uWrapMix);
     float eroded = smoothstep(0.55, 0.92, blurred.a);
     float edgeBand = fa * (1.0 - eroded);
     vec3 wrapLight = blurred.rgb * uWrapTint * uWrapIntensity * edgeBand;
-    vec3 litFg = uWrapMode < 0.5 ? screenBlend(fg, wrapLight) : softLight(fg, wrapLight);
-    litFg = screenBlend(litFg, uRimTint * uRimIntensity * edgeBand);
-    bg = mix(bg, litFg, fa);
+    if (uMaskOnly > 0.5) {
+      // Native frame stays untouched; the matte only gates local light on its inner band.
+      bg = uWrapMode < 0.5 ? screenBlend(bg, wrapLight) : softLight(bg, wrapLight);
+      bg = screenBlend(bg, uRimTint * uRimIntensity * edgeBand);
+    } else {
+      vec3 litFg = uWrapMode < 0.5 ? screenBlend(fg, wrapLight) : softLight(fg, wrapLight);
+      litFg = screenBlend(litFg, uRimTint * uRimIntensity * edgeBand);
+      bg = mix(bg, litFg, fa);
+    }
   }
   return bg;
 }
@@ -183,8 +195,9 @@ void main() {
     col = yiq2rgb(vec3(a.x, mix(a.yz, b.yz, 0.65)));
   }
   if (uHasFg > 0.5) {
-    vec4 f = texture(uFg, fgUv(uv)); float fa = clamp(f.a, 0.0, 1.0);
-    vec3 fg = pow(max(f.rgb, 0.0), vec3(2.2));
+    float fa; vec3 fg = vec3(0.0);
+    if (uMaskOnly > 0.5) fa = clamp(texture(uScene, uv).a, 0.0, 1.0);
+    else { vec4 f = texture(uFg, fgUv(uv)); fa = clamp(f.a, 0.0, 1.0); fg = pow(max(f.rgb, 0.0), vec3(2.2)); }
     // Multi-scale wrap: quarter-res (narrow) and eighth-res (wide) from the wrap pyramid.
     vec4 narrow = texture(uWrapNarrow, uv), wide = texture(uWrapWide, uv);
     vec4 blurred = mix(narrow, wide, uWrapMix);
@@ -194,11 +207,18 @@ void main() {
     float eroded = smoothstep(0.55, 0.92, aBlur);
     float edgeBand = fa * (1.0 - eroded);
     vec3 wrapLight = bgBlur * uWrapTint * uWrapIntensity * edgeBand;
-    vec3 litFg = uWrapMode < 0.5 ? screenBlend(fg, wrapLight) : softLight(fg, wrapLight);
-    // Thin rim light on the same inner silhouette band (fg.a * (1 - erodedAlpha)).
-    litFg = screenBlend(litFg, uRimTint * uRimIntensity * edgeBand);
-    // Foreground stays pixel-sharp and opaque by its own alpha; nothing is added outside it.
-    col = mix(col, litFg, fa);
+    if (uMaskOnly > 0.5) {
+      // Native background: original scene pixels are never replaced by fg/clean-plate.
+      // Matting controls only the narrow local light band.
+      col = uWrapMode < 0.5 ? screenBlend(col, wrapLight) : softLight(col, wrapLight);
+      col = screenBlend(col, uRimTint * uRimIntensity * edgeBand);
+    } else {
+      vec3 litFg = uWrapMode < 0.5 ? screenBlend(fg, wrapLight) : softLight(fg, wrapLight);
+      // Thin rim light on the same inner silhouette band (fg.a * (1 - erodedAlpha)).
+      litFg = screenBlend(litFg, uRimTint * uRimIntensity * edgeBand);
+      // Foreground stays pixel-sharp and opaque by its own alpha; nothing is added outside it.
+      col = mix(col, litFg, fa);
+    }
   }
   // These filters belong AFTER the FG composite: they now sample compositeAt()
   // (bg + fg) rather than uScene, so LUT/sharpen/clarity/flare enhance the
@@ -208,7 +228,12 @@ void main() {
     vec2 px = 1.0 / uResolution; vec3 sc = col;
     vec3 sn = compositeAt(uv + vec2(px.x, 0.0)) + compositeAt(uv - vec2(px.x, 0.0)) + compositeAt(uv + vec2(0.0, px.y)) + compositeAt(uv - vec2(0.0, px.y));
     vec3 sw = compositeAt(uv + vec2(0.012, 0.0)) + compositeAt(uv - vec2(0.012, 0.0)) + compositeAt(uv + vec2(0.0, 0.012)) + compositeAt(uv - vec2(0.0, 0.012));
-    col += (sc - sn * 0.25) * uSharpenStrength * 1.4 + (sc - sw * 0.25) * uClarity * 1.1;
+    // Native mode: all original pixels keep their detail; the matte selects an
+    // extra adaptive sharpen on the subject. Whole-frame baseline avoids crushing
+    // background line-art where isnet leaves large areas (DNA shot) untouched.
+    float sharpenMask = 1.0 + (uMaskOnly > 0.5 ? 0.25 * smoothstep(0.08, 0.55, texture(uScene, uv).a) : 0.0);
+    col += (sc - sn * 0.25) * uSharpenStrength * 1.4 * sharpenMask;
+    col += (sc - sw * 0.25) * uClarity * 1.1;
   }
   if (uHalation > 0.0) {
     vec3 hsum = vec3(0.0);
@@ -266,6 +291,30 @@ function program(gl, fragment) {
   return p;
 }
 
+/** Hard pixel budget for any camera-derived smearing at an output pixel. */
+export const MAX_MOTION_BLUR_PX = 4;
+
+/** Scale a frame-to-frame camera delta down so its worst-case sample
+ *  displacement cannot exceed the px budget. The camera itself still snaps;
+ *  only the blur kernel is capped. */
+export function clampMotionBlurDelta(delta = {}, width = 1920, height = 1080, maxPx = MAX_MOTION_BLUR_PX) {
+  const zoom = Number(delta.zoom ?? 0), rotate = Number(delta.rotate ?? 0), shakeX = Number(delta.shakeX ?? 0), shakeY = Number(delta.shakeY ?? 0);
+  const radius = 0.5 * Math.hypot(width, height);
+  const rawShiftPx = (Math.abs(zoom) + Math.abs(rotate) * Math.PI / 180) * radius + Math.hypot(shakeX * width, shakeY * height);
+  const scale = rawShiftPx > maxPx && rawShiftPx > 0 ? maxPx / rawShiftPx : 1;
+  return { ...delta, zoom: zoom * scale, rotate: rotate * scale, shakeX: shakeX * scale, shakeY: shakeY * scale,
+    maxPx, rawShiftPx, appliedShiftPx: rawShiftPx * scale, scale };
+}
+
+/** Reduce zoomBlurStrength until the ratio-difference at the farthest corner
+ *  is <= maxPx. At 1920x1080 this turns legacy 0.8–0.9 values into <0.023. */
+export function clampZoomBlurStrength(value, width = 1920, height = 1080, maxPx = MAX_MOTION_BLUR_PX) {
+  const strength = Math.max(0, Number(value) || 0), radius = 0.5 * Math.hypot(width, height);
+  const rawRadiusPx = strength * 0.14 * radius, limit = radius > 0 ? maxPx / (0.14 * radius) : 0;
+  const applied = Math.min(strength, limit);
+  return { requested: strength, applied, maxPx, rawRadiusPx, appliedRadiusPx: applied * 0.14 * radius };
+}
+
 export class ProCompositor {
   constructor(canvas) {
     this.canvas = canvas;
@@ -286,6 +335,7 @@ export class ProCompositor {
     this.floatTargets = Boolean(gl.getExtension('EXT_color_buffer_float'));
     gl.getExtension('OES_texture_float_linear');
     const w = canvas.width, h = canvas.height;
+    if (gl.drawingBufferWidth !== w || gl.drawingBufferHeight !== h) throw new Error('ProCompositor requires a native 1:1 canvas/drawing buffer');
     this.scene = this.target(w, h);
     this.down = []; this.up = [];
     let dw = w, dh = h;
@@ -360,7 +410,10 @@ export class ProCompositor {
 
   render(options = {}) {
     const gl = this.gl, canvas = this.canvas, w = canvas.width, h = canvas.height, U = this.uniforms;
-    const { time = 0, mix = 0, zoom = 1, rotate = 0, shakeX = 0, shakeY = 0, chroma = 0, distort = 0,
+    if (w !== this.scene.w || h !== this.scene.h || gl.drawingBufferWidth !== w || gl.drawingBufferHeight !== h) {
+      throw new Error('ProCompositor: canvas must stay at native 1:1 resolution (expected ' + this.scene.w + 'x' + this.scene.h + ')');
+    }
+    const { time = 0, mix = 0, maskOnly = false, zoom = 1, rotate = 0, shakeX = 0, shakeY = 0, chroma = 0, distort = 0,
       bloomThreshold = 0.66, bloomKnee = 0.18, bloomRadius = 1, bloomIntensity = 0.35,
       contrast = 0.3, saturation = 1.05, vignette = 0.25, grain = 0.008,
       wrapSize = 0.02, wrapIntensity = 0.5, wrapTint = [1, 1, 1], wrapMode = 'screen', motionBlur = true, motionBlurSamples = 14,
@@ -382,6 +435,11 @@ export class ProCompositor {
       const prev = this.prevCamera ?? camera;
       delta = motionBlur ? { zoom: zoom - prev.zoom, rotate: rotate - prev.rotate, shakeX: shakeX - prev.shakeX, shakeY: shakeY - prev.shakeY } : { zoom: 0, rotate: 0, shakeX: 0, shakeY: 0 };
     }
+    const blurBudget = Math.max(0, Number(options.motionBlurMaxPx ?? MAX_MOTION_BLUR_PX));
+    const motionInfo = clampMotionBlurDelta(delta, w, h, blurBudget);
+    delta = motionInfo;
+    const zoomInfo = clampZoomBlurStrength(zoomBlurStrength, w, h, blurBudget);
+    const zoomBlurApplied = zoomInfo.applied;
     const samples = motionBlur ? Math.max(1, Math.min(16, delta.samples ?? motionBlurSamples)) : 1;
     this.prevCamera = camera;
 
@@ -392,7 +450,7 @@ export class ProCompositor {
     if (this.tex[2]) this.bind(2, this.tex[2], s.uFg);
     gl.uniform1f(s.uHasFg, this.hasForeground && this.tex[2] ? 1 : 0);
     gl.uniform2f(s.uResolution, w, h); gl.uniform2f(s.uShake, shakeX, shakeY);
-    gl.uniform1f(s.uMix, mix); gl.uniform1f(s.uZoom, zoom * bgParallaxScale); gl.uniform1f(s.uRotate, rotate);
+    gl.uniform1f(s.uMix, mix); gl.uniform1f(s.uMaskOnly, maskOnly ? 1 : 0); gl.uniform1f(s.uZoom, zoom * bgParallaxScale); gl.uniform1f(s.uRotate, rotate);
     gl.uniform1f(s.uFgScale, fgScale); gl.uniform2f(s.uFgOffset, fgOffset[0], fgOffset[1]);
     gl.uniform1f(s.uChroma, chroma); gl.uniform1f(s.uDistort, distort);
     gl.uniform1f(s.uMbZoom, (delta.zoom ?? 0) * bgParallaxScale); gl.uniform1f(s.uMbRotate, delta.rotate ?? 0);
@@ -442,6 +500,7 @@ export class ProCompositor {
     this.bind(3, this.wrap[1].texture, f.uWrapNarrow); this.bind(4, this.wrap[2].texture, f.uWrapWide);
     gl.uniform2f(f.uResolution, w, h); gl.uniform1f(f.uBloomIntensity, bloomIntensity);
     gl.uniform1f(f.uHasFg, this.hasForeground && this.tex[2] ? 1 : 0);
+    gl.uniform1f(f.uMaskOnly, maskOnly ? 1 : 0);
     gl.uniform1f(f.uWrapSize, wrapSize); gl.uniform1f(f.uWrapIntensity, wrapIntensity);
     gl.uniform3f(f.uWrapTint, wrapTint[0], wrapTint[1], wrapTint[2]); gl.uniform1f(f.uWrapMode, wrapMode === 'softlight' ? 1 : 0);
     gl.uniform1f(f.uWrapMix, wrapMix); gl.uniform1f(f.uDofPx, dofPx); gl.uniform1f(f.uExposure, exposure);
@@ -450,12 +509,15 @@ export class ProCompositor {
     gl.uniform1f(f.uVignetteWarmth, vignetteWarmth); gl.uniform1f(f.uBlackLift, blackLift);
     gl.uniform1f(f.uSharpenStrength, sharpenStrength); gl.uniform1f(f.uClarity, clarity); gl.uniform1f(f.uHalation, halation);
     gl.uniform1f(f.uAnamorphicStreak, anamorphicStreak); gl.uniform1f(f.uGlitchAmount, glitchAmount); gl.uniform1f(f.uRgbSplitDir, rgbSplitDir);
-    gl.uniform1f(f.uZoomBlurStrength, zoomBlurStrength); gl.uniform1f(f.uSpinBlurAngle, spinBlurAngle);
+    gl.uniform1f(f.uZoomBlurStrength, zoomBlurApplied); gl.uniform1f(f.uSpinBlurAngle, spinBlurAngle);
     gl.uniform1f(f.uLetterboxRatio, letterboxRatio); gl.uniform1f(f.uColorLutPreset, lutIndex);
     gl.uniform1f(f.uContrast, contrast); gl.uniform1f(f.uSaturation, saturation); gl.uniform1f(f.uVignette, vignette);
     gl.uniform1f(f.uGrain, grain); gl.uniform1f(f.uTime, time);
     this.draw('final');
     this.lastBloom = { levels: this.down.map(level => level.w + 'x' + level.h), float: this.floatTargets };
+    this.lastFrame = { canvas: { width: w, height: h }, scene: { width: this.scene.w, height: this.scene.h }, final: { width: w, height: h }, maskOnly,
+      zoomBlur: zoomInfo, motionBlur: { requestedShiftPx: Number(motionInfo.rawShiftPx.toFixed(4)), appliedShiftPx: Number(motionInfo.appliedShiftPx.toFixed(4)),
+        maxPx: blurBudget, samples } };
   }
   setProgram(name) { this.gl.useProgram(this.programs[name]); }
 }

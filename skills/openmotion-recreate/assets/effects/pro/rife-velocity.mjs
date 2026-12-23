@@ -61,10 +61,15 @@ export function dedupeGrayFrames(frames, threshold = DEFAULT_DEDUP_THRESHOLD) {
 /** Beat-driven speed curve from openmotion.audio-timeline.v1.
  * Output-time keypoints with integral `sourceTime` (source seconds elapsed at each output frame).
  * Only the strongest isolated drops get a ramp: candidates are prioritised by intensity and at most
- * one every `minRampGap` seconds is kept. All stages use a quintic smootherstep so speed (and its
- * first derivative) meet at zero slope — no stepped speed jumps at high-BPM timelines. */
+ * one every `minRampGap` seconds is kept. Every stage uses a quintic smootherstep and at least
+ * eight frames per transition (10-frame ramp-in, 8-frame drop/recovery) so speed and its first
+ * derivative meet at zero slope. The baseline stays exactly 1.0×; only the ramp windows are
+ * gain-normalised to consume the full source duration. */
 export const DEFAULT_MIN_RAMP_GAP = 1.2;
-export function buildBeatSpeedCurve(audioTimeline, { fps = 30, slowmoFactor = 0.3, whipFactor = 2.2, leadFrames = 4, minRampGap = DEFAULT_MIN_RAMP_GAP, duration = null } = {}) {
+export const RIFE_RAMP_PACING = Object.freeze({ leadFrames: 10, dropFrames: 8, holdFrames: 2, recoveryFrames: 8 });
+export function buildBeatSpeedCurve(audioTimeline, { fps = 30, slowmoFactor = 0.3, whipFactor = 2.2,
+  leadFrames = RIFE_RAMP_PACING.leadFrames, dropFrames = RIFE_RAMP_PACING.dropFrames, holdFrames = RIFE_RAMP_PACING.holdFrames,
+  recoveryFrames = RIFE_RAMP_PACING.recoveryFrames, minRampGap = DEFAULT_MIN_RAMP_GAP, duration = null } = {}) {
   const timeline = Array.isArray(audioTimeline) ? audioTimeline : (audioTimeline?.timeline ?? []);
   const peakInfo = new Map();
   for (const e of timeline) {
@@ -78,8 +83,15 @@ export function buildBeatSpeedCurve(audioTimeline, { fps = 30, slowmoFactor = 0.
   // Calling with a short clip + a full-track audio timeline must only schedule
   // ramps inside that clip and must consume exactly that clip's source range.
   const effectiveDuration = Number.isFinite(Number(duration)) && Number(duration) > 0 ? Number(duration) : timelineDuration;
-  const candidatePeaks = [...peakInfo.values()].filter(p => p.peak <= effectiveDuration + 1e-6).sort((a, b) => a.peak - b.peak);
-  const gap = Math.max(0, Number.isFinite(Number(minRampGap)) ? Number(minRampGap) : DEFAULT_MIN_RAMP_GAP);
+  const slow = Math.min(1, Math.max(0.05, slowmoFactor)), whip = Math.max(1, whipFactor);
+  const lead = Math.max(8, Number(leadFrames) || 8) / fps, drop = Math.max(8, Number(dropFrames) || 8) / fps;
+  const hold = Math.max(1, Number(holdFrames) || RIFE_RAMP_PACING.holdFrames) / fps, recovery = Math.max(8, Number(recoveryFrames) || 8) / fps;
+  // Never let two S-curve windows overlap even at low fps: spacing is at least
+  // the whole 28-frame transition (1.167 s at 24 fps, fits inside 1.2 s cooldown).
+  const gap = Math.max(0, Number.isFinite(Number(minRampGap)) ? Number(minRampGap) : DEFAULT_MIN_RAMP_GAP, lead + drop + hold + recovery);
+  // Only peaks whose entire S-window fits in the clip; otherwise the video would
+  // end mid-ramp and never make the promised return to 1.0×.
+  const candidatePeaks = [...peakInfo.values()].filter(p => p.peak >= lead - 1e-6 && p.peak + drop + hold + recovery <= effectiveDuration + 1e-6).sort((a, b) => a.peak - b.peak);
   const chosen = [];
   for (const c of [...candidatePeaks].sort((a, b) => b.intensity - a.intensity || a.peak - b.peak)) {
     if (chosen.every(s => Math.abs(s.peak - c.peak) >= gap - 1e-9)) chosen.push(c);
@@ -87,11 +99,9 @@ export function buildBeatSpeedCurve(audioTimeline, { fps = 30, slowmoFactor = 0.
   chosen.sort((a, b) => a.peak - b.peak);
   const peaks = chosen.map(s => Number(s.peak.toFixed(3)));
   const skippedPeaks = candidatePeaks.filter(c => !chosen.includes(c)).map(s => Number(s.peak.toFixed(3)));
-  const slow = Math.min(1, Math.max(0.05, slowmoFactor)), whip = Math.max(1, whipFactor), lead = Math.max(1, leadFrames) / fps;
   const smooth = u => { u = clamp01(u); return u * u * u * (u * (u * 6 - 15) + 10); };
-  // A 1.5-frame drop was a visible step at high BPM. Keep the snap quick but
-  // give it at least 0.12 s, then hold, then ease back to 1x.
-  const drop = Math.max(1.5 / fps, 0.12), hold = 0.16, recovery = 0.35, n = Math.ceil(effectiveDuration * fps) + 1, raw = [];
+  // 10-frame S-ramp-in → 8-frame S-drop → short slow hold → 8-frame S-recovery.
+  const n = Math.ceil(effectiveDuration * fps) + 1, raw = [];
   for (let k = 0; k < n; k++) {
     const t = k / fps; let speed = 1;
     for (let i = 0; i < peaks.length; i++) {
@@ -104,19 +114,26 @@ export function buildBeatSpeedCurve(audioTimeline, { fps = 30, slowmoFactor = 0.
     }
     raw.push({ t: Number(t.toFixed(4)), speed: Number(speed.toFixed(4)) });
   }
-  let rawSourceTime = 0;
-  for (let i = 1; i < raw.length; i++) rawSourceTime += ((raw[i - 1].speed + raw[i].speed) / 2) / fps;
-  // Fewer ramps (cooldown) changed the old whips-vs-holds balance and could
-  // truncate the tail of the source range. Uniformly rescale so the last
-  // output frame lands on the last source frame again; baseline travels with it.
-  const baselineSpeed = rawSourceTime > 1e-9 ? effectiveDuration / rawSourceTime : 1;
-  if (Math.abs(baselineSpeed - 1) > 1e-4) for (const p of raw) p.speed = Number((p.speed * baselineSpeed).toFixed(4));
+  let fixedSourceTime = 0, variableSourceTime = 0;
+  for (let i = 1; i < raw.length; i++) {
+    const pa = raw[i - 1].speed, pb = raw[i].speed;
+    const fa = Math.abs(pa - 1) <= 1e-6 ? 1 : 0, fb = Math.abs(pb - 1) <= 1e-6 ? 1 : 0;
+    fixedSourceTime += ((fa + fb) / 2) / fps;
+    variableSourceTime += (((pa - fa) + (pb - fb)) / 2) / fps;
+  }
+  // Fewer ramps (cooldown) changed the whips-vs-holds balance and could truncate
+  // the tail. Normalise only the transition windows (solve A + gain*B = duration)
+  // so the free-running baseline remains exactly 1.0× and non-ramp frames stay
+  // on exact source cadence.
+  const gain = variableSourceTime > 1e-9 ? Math.max(0.05, (effectiveDuration - fixedSourceTime) / variableSourceTime) : 1;
+  if (Math.abs(gain - 1) > 1e-4) for (const p of raw) if (Math.abs(p.speed - 1) > 1e-6) p.speed = Number((p.speed * gain).toFixed(4));
   let sourceTime = 0; const keypoints = [];
   for (let i = 0; i < raw.length; i++) {
     if (i > 0) sourceTime += ((raw[i - 1].speed + raw[i].speed) / 2) / fps;
     keypoints.push({ ...raw[i], sourceTime: Number(sourceTime.toFixed(4)) });
   }
-  return { fps, slowmoFactor: slow, whipFactor: whip, leadFrames, minRampGap: gap, baselineSpeed: Number(baselineSpeed.toFixed(4)),
+  return { fps, slowmoFactor: slow, whipFactor: whip, leadFrames: Math.round(lead * fps), minRampGap: gap, baselineSpeed: 1,
+    rampFrames: { lead: Math.round(lead * fps), drop: Math.round(drop * fps), hold: Math.round(hold * fps), recovery: Math.round(recovery * fps) },
     peaks, candidatePeaks: candidatePeaks.map(p => Number(p.peak.toFixed(3))), skippedPeaks, duration: Number(effectiveDuration.toFixed(3)), keypoints };
 }
 
@@ -127,17 +144,22 @@ export function rifeCacheSignature(input) {
 
 /** Fractional position in the interpolated pool for a source-frame position.
  * uniqueIndices: original frame numbers kept after dedup; poolCount = (unique-1)*factor+1.
- * The caller blends floor(position) and ceil(position) with the fractional part:
- * never round here, otherwise 1080p output cadence collapses to 0,0,0,1,1,1. */
+ * RIFE gives exactly `factor` steps to each consecutive pair of *unique* inputs, so
+ * interpolation is valid only across a one-frame gap. A deduped gap of several
+ * original frames is a near-identical hold of the previous unique frame; stretching
+ * that gap across the RIFE pair would morph toward the next unrelated pose. Hold it
+ * until the next unique frame arrives. The caller blends floor/ceil with the fractional
+ * part; never round, otherwise 1080p cadence collapses to 0,0,0,1,1,1. */
 export function poolIndexForSourceFrame(sourceFrame, uniqueIndices, poolCount) {
   if (!uniqueIndices?.length) return 0;
   if (sourceFrame <= uniqueIndices[0]) return 0;
   const last = uniqueIndices[uniqueIndices.length - 1];
   if (sourceFrame >= last) return poolCount - 1;
-  let j = 0; while (j < uniqueIndices.length - 2 && uniqueIndices[j + 1] < sourceFrame) j++;
+  let j = 0; while (j < uniqueIndices.length - 2 && uniqueIndices[j + 1] <= sourceFrame) j++;
   const a = uniqueIndices[j], b = uniqueIndices[j + 1], f = (sourceFrame - a) / Math.max(1e-9, b - a);
-  const pos = (j + f) / (uniqueIndices.length - 1);
-  return Math.max(0, Math.min(poolCount - 1, pos * (poolCount - 1)));
+  const factor = (poolCount - 1) / Math.max(1, uniqueIndices.length - 1);
+  const pos = (b - a > 1) ? j * factor : (j + f) * factor;
+  return Math.max(0, Math.min(poolCount - 1, pos));
 }
 
 /** Integer pool neighbours and sub-frame blend weight for one output sample. */
@@ -193,13 +215,17 @@ export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, s
     const point = curve.keypoints[Math.min(k, curve.keypoints.length - 1)];
     const sourceFrame = Math.min(frameCount - 1, point.sourceTime * fps);
     const poolPos = nU > 1 ? poolIndexForSourceFrame(sourceFrame, dedup.unique, pool.length) : 0;
-    const blend = await writePoolSample(poolDir, pool, poolPos, path.join(frameDir, `frame-${String(k + 1).padStart(4, '0')}.png`));
+    const dest = path.join(frameDir, `frame-${String(k + 1).padStart(4, '0')}.png`);
+    // Single continuous RIFE path for every output frame. The smooth S-curve
+    // (buildBeatSpeedCurve) is the only thing changing source timing; no raw/RIFE
+    // switching is allowed, so motion transitions have no seams.
+    const blend = await writePoolSample(poolDir, pool, poolPos, dest);
     schedule.push({ out: k, t: Number((k / fps).toFixed(3)), speed: point.speed, sourceTime: point.sourceTime, sourceFrame: Number(sourceFrame.toFixed(3)),
-      poolFrame: Number(poolPos.toFixed(4)), poolFrameA: blend.a, poolFrameB: blend.b, poolMix: Number(blend.mix.toFixed(4)) });
+      poolFrame: Number(poolPos.toFixed(4)), poolFrameA: blend.a, poolFrameB: blend.b, poolMix: Number(blend.mix.toFixed(4)), sampleKind: blend.mix > 0 ? 'pool-blend' : 'pool-exact' });
   }
   const retimedVideo = path.join(outDir, 'retimed.mp4');
   run(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-framerate', String(fps), '-i', path.join(frameDir, 'frame-%04d.png'), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '18', '-an', retimedVideo]);
-  const plan = { schema: RIFE_PLAN_SCHEMA, fps, slowmoFactor, whipFactor: curve.whipFactor, dedupThreshold, dedupe, minRampGap: curve.minRampGap, factor,
+  const plan = { schema: RIFE_PLAN_SCHEMA, fps, slowmoFactor, whipFactor: curve.whipFactor, baselineSpeed: curve.baselineSpeed, rampFrames: curve.rampFrames, dedupThreshold, dedupe, minRampGap: curve.minRampGap, factor,
     sourceFrames: frameCount, uniqueFrames: nU, duplicateFrames: dedup.duplicates, poolCount: pool.length, peaks: curve.peaks, schedule, curve: curve.keypoints };
   writeFileSync(path.join(outDir, 'rife-plan.json'), JSON.stringify(plan, null, 1));
   writeFileSync(path.join(outDir, 'rife-timeline.json'), JSON.stringify(curve, null, 1));

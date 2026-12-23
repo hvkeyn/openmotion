@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PRO_RUN_SCHEMA, parseProArgs, buildRunConfig, buildDefaultTimeline, resolveRenderTempDir, getMaskConfidence, buildSceneHtml, finalMuxTarget } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
+import { PRO_RUN_SCHEMA, parseProArgs, buildRunConfig, buildDefaultTimeline, resolveRenderTempDir, getMaskConfidence, buildSceneHtml, finalMuxTarget, mattingCacheSignature } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
 import { PRO_PRESETS, applyDofGate, DOF_PRESET_NAMES } from '../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs';
 import { normalizeProMode, DEFAULT_PRO_MODE, summarizeProRunManifest } from '../../shared/pro-mode.ts';
 import { buildEditPlan } from '../../skills/openmotion-recreate/scripts/reference_combine.mjs';
@@ -32,6 +32,8 @@ test('argument parser + run config: flags, defaults, paths and work-dir', () => 
   assert.ok(defaults.workDir.endsWith('b.work'));
   assert.equal(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--no-dedupe']).noDedupe, true);
   assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--no-dedupe'])).noDedupe, true);
+  assert.equal(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--no-letterbox']).noLetterbox, true);
+  assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--no-letterbox'])).noLetterbox, true);
   assert.throws(() => parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--matting', 'magic']));
   assert.throws(() => buildRunConfig(parseProArgs(['--video', 'a.mp4'])));
 });
@@ -144,4 +146,54 @@ test('Stage 17 output paths with spaces/Unicode use a whitespace-free alias in t
   assert.equal(path.dirname(fancy.muxOut), path.dirname(fancy.out));
   assert.ok(!/[\s"&()^!,;=]/.test(path.basename(fancy.muxOut)));
   assert.ok(fancy.muxOut.endsWith('.mp4'));
+});
+
+test('Stage 18 native 1920x1080 scene: canvas/stage attributes, full-res CSS, strong-beat metadata, --no-letterbox', () => {
+  const strong = [
+    { preset: 'cleanAnimeEdit', originalPreset: 'hardImpact', start: 6, end: 6.6, peak: 6.118, intensity: 0.88 },
+    { preset: 'cleanAnimeEdit', originalPreset: 'hardImpact', start: 0.5, end: 1.1, peak: 0.8, intensity: 0.45 },
+  ];
+  const html = buildSceneHtml({ timeline: strong, overrides: {}, fps: 24, frames: 240, width: 1920, height: 1080, duration: 10, hasMatting: true,
+    maskConfidence: getMaskConfidence({ alphaMean: 0.12, boundaryConfidence: 0.05 }), noLetterbox: true });
+  assert.match(html, /<canvas id="gl" width="1920" height="1080"><\/canvas>/);
+  assert.match(html, /html,body\{margin:0;width:1920px;height:1080px;overflow:hidden;background:#000\}#stage\{position:absolute;inset:0;width:1920px;height:1080px\}canvas\{width:1920px;height:1080px;display:block\}/);
+  assert.match(html, /data-width="1920" data-height="1080"/);
+  assert.ok(!/transform:\s*scale|scale\(0\./.test(html), 'no CSS downscale of the native canvas');
+  assert.match(html, /const NO_LETTERBOX = true;/);
+  assert.match(html, /if \(NO_LETTERBOX\) o\.letterboxRatio = 0;/);
+  assert.match(html, /const STRONG_BEATS = \[\{"t":6\.118,"intensity":0\.88\}\];/, 'only >=0.75 beats reach cleanAnimeEdit');
+  assert.match(html, /time: t, intensity: seg\.intensity \?\? 1, strongBeats: STRONG_BEATS/);
+});
+
+test('Stage 18 matting cache is content-addressed: same path/size/mtime, changed retimed.mp4 bytes => changed sig', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'om-pro-matting-hash-'));
+  try {
+    const file = path.join(dir, 'retimed.mp4');
+    writeFileSync(file, Buffer.from('frame-A:0000000000000001'));
+    const beforeStat = statSync(file);
+    const before = mattingCacheSignature(file, { fps: 24, width: 1920, matting: 'auto', model: 'isnet-anime' });
+    writeFileSync(file, Buffer.from('frame-B:0000000000000002'));
+    utimesSync(file, beforeStat.atime, beforeStat.mtime);
+    const after = mattingCacheSignature(file, { fps: 24, width: 1920, matting: 'auto', model: 'isnet-anime' });
+    assert.notEqual(before, after, 'content hash, not path/size/mtime, must invalidate cached alpha after retime');
+    assert.equal(after, mattingCacheSignature(file, { fps: 24, width: 1920, matting: 'auto', model: 'isnet-anime' }));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Stage 19 native-background mode loads original frames (not inpaint), uses matte only as control mask and disables layer drift; customBg keeps real cutout+parallax', () => {
+  const base = { timeline: buildDefaultTimeline(2).timeline, overrides: {}, fps: 24, frames: 48, width: 1920, height: 1080, duration: 2, hasMatting: true,
+    maskConfidence: getMaskConfidence({ alphaMean: 0.12, boundaryConfidence: 0.25 }) };
+  const native = buildSceneHtml(base);
+  assert.ok(native.includes('const MASK_ONLY = HAS_MATTING && !CUSTOM_BG;'));
+  assert.ok(native.includes('const bgs = HAS_MATTING && CUSTOM_BG ?'), 'native mode must not load inpaint clean plates');
+  assert.ok(native.includes("const srcs = (!HAS_MATTING || !CUSTOM_BG) ? await Promise.all(Array.from({ length: N }, (_, i) => load('frames/frame-' + pad(i + 1) + '.jpg'))) : null;"));
+  assert.ok(native.includes('if (HAS_MATTING) { const b = CUSTOM_BG ? (customBgImg ?? bgs[0]) : srcs[0];'));
+  assert.ok(native.includes('const b = CUSTOM_BG ? (customBgImg ?? bgs[i]) : srcs[i];'), 'original frame is the bg input when customBg is absent');
+  assert.ok(native.includes('if (MASK_ONLY) { o.bgParallaxScale = 1; o.fgScale = 1; o.fgOffset = [0, 0]; }'));
+  assert.ok(native.includes('maskOnly: MASK_ONLY'));
+  const withCustom = buildSceneHtml({ ...base, customBg: 'pro/customBg.jpg' });
+  assert.ok(withCustom.includes('const CUSTOM_BG = "pro/customBg.jpg";'));
+  assert.ok(withCustom.includes('const bgs = HAS_MATTING && CUSTOM_BG ?'), 'custom background keeps the real cutout plate path');
+  assert.ok(withCustom.includes('customBgImg ?? bgs[0]'));
+  assert.ok(withCustom.includes('maskOnly: MASK_ONLY'));
 });
