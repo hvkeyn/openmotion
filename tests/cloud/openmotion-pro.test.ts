@@ -29,7 +29,14 @@ test('argument parser + run config: flags, defaults, paths and work-dir', () => 
   assert.equal(defaults.width, 1280);
   assert.equal(defaults.matting, 'auto');
   assert.equal(defaults.maxHeal, 3);
+  assert.equal(defaults.upscale, 'off');
+  assert.equal(defaults.maxFlowMae, 0.075);
+  assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--max-flow-mae', '0.05'])).maxFlowMae, 0.05);
+  assert.throws(() => parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--max-flow-mae', '0']));
   assert.ok(defaults.workDir.endsWith('b.work'));
+  assert.equal(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--upscale', 'auto']).upscale, 'auto');
+  assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--style', 'remaster'])).upscale, 'auto', 'remaster style enables the AI upscale stage');
+  assert.throws(() => parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--upscale', 'magic']));
   assert.equal(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--no-dedupe']).noDedupe, true);
   assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--no-dedupe'])).noDedupe, true);
   assert.equal(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--no-letterbox']).noLetterbox, true);
@@ -47,6 +54,7 @@ test('--dry-run builds the whole step plan without touching inputs', () => {
   for (const step of ['audio-analysis', 'layer-separation', 'preset-timeline', 'webgl-render', 'qa-audit', 'self-heal', 'audio-mux', 'manifest']) {
     assert.ok(plan.steps.includes(step), 'missing step ' + step);
   }
+  assert.ok(plan.steps.includes('ai-upscale'));
   assert.ok(plan.workDir.length > 0);
 });
 
@@ -67,7 +75,7 @@ test('--check-deps reports every component with install commands', () => {
   const deps = JSON.parse(r.stdout);
   assert.equal(typeof deps.ready, 'boolean');
   const names = deps.checks.map((c: any) => c.name);
-  for (const name of ['ffmpeg', 'ffprobe', 'python', 'cv2', 'rembg (isnet-anime)', 'rife-ncnn-vulkan']) assert.ok(names.includes(name), 'missing dependency check ' + name);
+  for (const name of ['ffmpeg', 'ffprobe', 'python', 'cv2', 'rembg (isnet-anime)', 'rife-ncnn-vulkan', 'realesrgan-ncnn-vulkan']) assert.ok(names.includes(name), 'missing dependency check ' + name);
   for (const check of deps.checks) {
     assert.equal(typeof check.ok, 'boolean');
     assert.ok(typeof check.install === 'string' && check.install.length > 0, 'install hint for ' + check.name);

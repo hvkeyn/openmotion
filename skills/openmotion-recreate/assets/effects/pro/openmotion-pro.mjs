@@ -2,7 +2,7 @@
 /** openmotion-pro.mjs вЂ” one-command end-to-end ProCompositor pipeline.
  * audio analysis -> layer matting (optional) -> preset timeline -> WebGL2 render -> pro-QA -> self-heal -> audio mux.
  * CLI: node openmotion-pro.mjs --video <clip.mp4> [--audio <track>] --out <result.mp4> [--fps 30] [--width 1280]
- *        [--matting auto|none] [--max-heal 3] [--work-dir <dir>] [--model isnet-anime] [--check-deps] [--dry-run] */
+ *        [--matting auto|none] [--max-heal 3] [--work-dir <dir>] [--model isnet-anime] [--upscale auto|off] [--check-deps] [--dry-run] */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
@@ -14,6 +14,7 @@ import { auditFrames } from './pro-qa.mjs';
 import { renderWithSelfHealing } from './pro-healer.mjs';
 import { resolveTimelineAt, applyStyleToTimeline, PRO_STYLES, PRO_PRESETS, applyDofGate, DOF_MASK_ALPHA_MAX, DOF_MASK_BOUNDARY_MIN } from './pro-presets.mjs';
 import { retimeWithRife, rifeCacheSignature, defaultRifePaths, DEFAULT_DEDUP_THRESHOLD, DEFAULT_MAX_FLOW_MAE, RIFE_RAMP_PACING } from './rife-velocity.mjs';
+import { upscaleVideo, upscaleCacheSignature, defaultUpscalerPaths, UPSCALE_MODEL, UPSCALE_SCALE } from './pro-upscale.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../../../../..');
@@ -37,7 +38,7 @@ export function resolveRenderTempDir(workDir, { minFreeGB = 5, tmpdirPath = tmpd
 
 export function parseProArgs(argv) {
   const out = { video: null, audio: null, out: null, fps: 30, width: 1280, matting: 'auto', maxHeal: 3, workDir: null,
-    model: null, python: null, rife: null, style: 'default', velocity: 'off', slowmoFactor: 0.3, start: null, duration: null, preset: null, customBg: null, midTexture: null, rim: null, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false };
+    model: null, python: null, rife: null, style: 'default', velocity: 'off', upscale: 'off', slowmoFactor: 0.3, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, customBg: null, midTexture: null, rim: null, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false };
   const map = { '--video': 'video', '--audio': 'audio', '--out': 'out', '--work-dir': 'workDir', '--model': 'model', '--python': 'python', '--rife': 'rife' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -53,7 +54,9 @@ export function parseProArgs(argv) {
     else if (a === '--matting') out.matting = argv[++i];
     else if (a === '--style') out.style = argv[++i];
     else if (a === '--velocity') out.velocity = argv[++i];
+    else if (a === '--upscale') out.upscale = argv[++i];
     else if (a === '--slowmo-factor') out.slowmoFactor = Number(argv[++i]);
+    else if (a === '--max-flow-mae') out.maxFlowMae = Number(argv[++i]);
     else if (a === '--start') out.start = Number(argv[++i]);
     else if (a === '--duration') out.duration = Number(argv[++i]);
     else if (a === '--preset') out.preset = argv[++i];
@@ -66,7 +69,9 @@ export function parseProArgs(argv) {
   if (!['auto', 'none'].includes(out.matting)) throw new Error('--matting must be auto or none');
   if (!PRO_STYLES.includes(out.style)) throw new Error('--style must be one of ' + PRO_STYLES.join('|'));
   if (!['auto', 'off'].includes(out.velocity)) throw new Error('--velocity must be auto or off');
+  if (!['auto', 'off'].includes(out.upscale)) throw new Error('--upscale must be auto or off');
   if (!(out.slowmoFactor > 0.05 && out.slowmoFactor <= 1)) throw new Error('--slowmo-factor must be in (0.05, 1]');
+  if (!(out.maxFlowMae > 0 && out.maxFlowMae <= 1)) throw new Error('--max-flow-mae must be in (0, 1]');
   if (out.start !== null && (!Number.isFinite(out.start) || out.start < 0)) throw new Error('--start must be >= 0');
   if (out.duration !== null && (!Number.isFinite(out.duration) || out.duration <= 0)) throw new Error('--duration must be > 0');
   if (out.preset !== null && !Object.prototype.hasOwnProperty.call(PRO_PRESETS, out.preset)) throw new Error('--preset must be one of ' + Object.keys(PRO_PRESETS).join('|'));
@@ -83,7 +88,7 @@ export function buildRunConfig(args) {
   const workDir = args.workDir ? path.resolve(args.workDir) : path.join(path.dirname(out), path.basename(out).replace(/\.mp4$/i, '') + '.work');
   return { schema: PRO_RUN_SCHEMA, video, audio, out, workDir, fps: args.fps ?? 30, width: args.width ?? 1280,
     matting: args.matting ?? 'auto', maxHeal: args.maxHeal ?? 3, model: args.model || 'auto', style: args.style || 'default',
-    velocity: args.velocity || 'off', slowmoFactor: args.slowmoFactor ?? 0.3,
+    velocity: args.velocity || 'off', upscale: args.style === 'remaster' ? 'auto' : (args.upscale ?? 'off'), slowmoFactor: args.slowmoFactor ?? 0.3, maxFlowMae: args.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE,
     start: args.start ?? null, duration: args.duration ?? null, preset: args.preset ?? null,
     customBg: args.customBg ? path.resolve(args.customBg) : null, midTexture: args.midTexture ? path.resolve(args.midTexture) : null, rim: args.rim ?? null,
     dryRun: Boolean(args.dryRun), noCache: Boolean(args.noCache), noDedupe: Boolean(args.noDedupe), noLetterbox: Boolean(args.noLetterbox) };
@@ -180,6 +185,16 @@ export function checkDeps({ python, ffmpeg, ffprobe, rife } = {}) {
     rifeok = rt.status === 0 || /rife/i.test((rt.stdout || '') + (rt.stderr || '')); if (rifeok) rifeDetail = 'rife-ncnn-vulkan on PATH'; }
   checks.push({ name: 'rife-ncnn-vulkan', ok: rifeok, detail: rifeDetail,
     install: 'download https://github.com/nihui/rife-ncnn-vulkan/releases (Windows zip), unzip and set RIFE_BIN=<path to rife-ncnn-vulkan.exe> / RIFE_MODEL=<model dir>; the v4.6 model is used for custom interpolation counts' });
+  const srPaths = defaultUpscalerPaths();
+  let srok = existsSync(srPaths.exe) && existsSync(path.join(srPaths.modelsDir, `${srPaths.model}-x2.param`));
+  let srDetail = srok ? 'realesrgan-ncnn-vulkan (Vulkan GPU) + model ' + srPaths.model + ' x2' : 'not found (optional: only for --upscale auto / remaster)';
+  if (!srok) {
+    const st = spawnSync(srPaths.exe || 'realesrgan-ncnn-vulkan', ['-h'], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
+    srok = /realesrgan/i.test((st.stdout || '') + (st.stderr || ''));
+    if (srok) srDetail = 'realesrgan-ncnn-vulkan on PATH';
+  }
+  checks.push({ name: 'realesrgan-ncnn-vulkan', ok: srok, detail: srDetail,
+    install: 'download https://github.com/xinntao/Real-ESRGAN/releases (realesrgan-ncnn-vulkan-20220424-windows.zip), unzip to H:\\PROJECTS\\_tools\\realesrgan-ncnn-vulkan; models/realesr-animevideov3-x2.* ships in the archive. Override with REALESRGAN_HOME / REALESRGAN_BIN / REALESRGAN_MODEL_DIR' });
   const core = checks.filter(c => ['ffmpeg', 'python', 'cv2'].includes(c.name)).every(c => c.ok);
   return { ready: core, checks };
 }
@@ -315,7 +330,25 @@ export async function runPipeline(config) {
   const cacheFile = path.join(workDir, 'cache.json');
   let cache = existsSync(cacheFile) ? JSON.parse(readFileSync(cacheFile, 'utf8')) : {};
   if (config.noCache) cache = {};
-  let videoForLayers = video, velocityInfo = null;
+  // Stage 21: optional AI anime super-resolution on the unique source frames,
+  // before RIFE sampling and before matting. A lossless 4:4:4 intermediate
+  // keeps restored line art intact until the final delivery encode.
+  let upscaleInfo = null, videoForUpscale = video;
+  if ((config.upscale || 'off') === 'auto') {
+    const upscaleDir = path.join(workDir, 'upscale'), upscaleManifest = path.join(upscaleDir, 'upscale-manifest.json');
+    const upscaleVideoPath = path.join(upscaleDir, 'upscaled.mp4');
+    const upscaleSig = upscaleCacheSignature({ video: fileSig(video), fps, width,
+      scale: UPSCALE_SCALE, model: UPSCALE_MODEL, dedupe: !config.noDedupe, dedupThreshold: DEFAULT_DEDUP_THRESHOLD });
+    if (cache.upscaleSig === upscaleSig && existsSync(upscaleVideoPath) && existsSync(upscaleManifest)) upscaleInfo = JSON.parse(readFileSync(upscaleManifest, 'utf8'));
+    else {
+      rmSync(upscaleDir, { recursive: true, force: true });
+      upscaleInfo = await upscaleVideo({ video, outDir: upscaleDir, fps, width, scale: UPSCALE_SCALE, model: UPSCALE_MODEL,
+        dedupe: !config.noDedupe, dedupThreshold: DEFAULT_DEDUP_THRESHOLD, ffmpeg, log: msg => console.log(msg) });
+      cache.upscaleSig = upscaleSig; writeFileSync(cacheFile, JSON.stringify(cache, null, 1));
+    }
+    videoForUpscale = upscaleVideoPath;
+  }
+  let videoForLayers = videoForUpscale, velocityInfo = null;
   if ((config.velocity || 'off') === 'auto') {
     const tlFileEarly = path.join(workDir, 'audio-timeline.json');
     let vt;
@@ -323,14 +356,14 @@ export async function runPipeline(config) {
       if (cache.velocityTimelineSig === fileSig(audioSource) && existsSync(tlFileEarly)) vt = JSON.parse(readFileSync(tlFileEarly, 'utf8'));
       else { vt = buildAudioTimeline(analyzeAudio(decodeAudio(audioSource, ffmpeg), 44100)); vt.audioSource = audioSource; vt.default = false; writeFileSync(tlFileEarly, JSON.stringify(vt, null, 1)); cache.velocityTimelineSig = fileSig(audioSource); }
     } else vt = buildDefaultTimeline(Number(probe?.format?.duration || 3));
-    const rifeSig = rifeCacheSignature({ video: fileSig(video), fps, width, slowmoFactor: config.slowmoFactor ?? 0.3, dedup: DEFAULT_DEDUP_THRESHOLD,
-      dedupe: !config.noDedupe, minRampGap: 1.2, ...RIFE_RAMP_PACING, maxFlowMae: DEFAULT_MAX_FLOW_MAE, factor: 4,
+    const rifeSig = rifeCacheSignature({ video: fileSig(videoForUpscale), fps, width, slowmoFactor: config.slowmoFactor ?? 0.3, dedup: DEFAULT_DEDUP_THRESHOLD,
+      dedupe: !config.noDedupe, minRampGap: 1.2, ...RIFE_RAMP_PACING, maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, factor: 4, intermediateLossless: Boolean(upscaleInfo),
       peaks: (vt.timeline || []).map(e => e.preset + ':' + e.peak).join(',') });
     const rifeDir = path.join(workDir, 'retime'), rifePlan = path.join(rifeDir, 'rife-plan.json');
     if (cache.rifeSig === rifeSig && existsSync(path.join(rifeDir, 'retimed.mp4')) && existsSync(rifePlan)) velocityInfo = JSON.parse(readFileSync(rifePlan, 'utf8'));
     else {
-      const r = await retimeWithRife({ video, audioTimeline: vt, outDir: rifeDir, fps, slowmoFactor: config.slowmoFactor ?? 0.3,
-        dedupThreshold: DEFAULT_DEDUP_THRESHOLD, dedupe: !config.noDedupe, factor: 4, maxFlowMae: DEFAULT_MAX_FLOW_MAE, ffmpeg });
+      const r = await retimeWithRife({ video: videoForUpscale, audioTimeline: vt, outDir: rifeDir, fps, slowmoFactor: config.slowmoFactor ?? 0.3,
+        dedupThreshold: DEFAULT_DEDUP_THRESHOLD, dedupe: !config.noDedupe, factor: 4, maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, intermediateLossless: Boolean(upscaleInfo), ffmpeg });
       velocityInfo = r.plan; cache.rifeSig = rifeSig; writeFileSync(cacheFile, JSON.stringify(cache, null, 1));
       console.log(`RIFE retime: ${r.frameCount} frames, unique ${r.uniqueFrames}, duplicates ${r.duplicateFrames}, pool ${r.poolCount}`);
     }
@@ -429,7 +462,7 @@ export async function runPipeline(config) {
   const presetCounts = timeline.reduce((m, e) => ((m[e.preset] = (m[e.preset] ?? 0) + 1), m), {});
   const manifest = { schema: PRO_RUN_SCHEMA, createdAt: new Date().toISOString(),
     input: { video, audio: audioSource, audioSource: audioSource ? (config.audio ? 'file' : 'video-track') : 'none' },
-    config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null, noDedupe: Boolean(config.noDedupe), noLetterbox: Boolean(config.noLetterbox) },
+    config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null, noDedupe: Boolean(config.noDedupe), noLetterbox: Boolean(config.noLetterbox), upscale: config.upscale || 'off', maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE },
     timeline: { path: 'audio-timeline.json', trimmedPath: 'audio-timeline-trimmed.json', default: Boolean(timelineData.default), entries: timeline.length, presetCounts },
     matting: layers ? { manifest: 'matting/layers-manifest.json', backend: layers.backend, alphaMean: layers.alphaMean, boundaryConfidence: layers.boundaryConfidence ?? null, dofEligible: maskConfidence?.clear ?? false } : null,
     qa: { reportPath: 'qa/qa-report.json', finalReportPath: 'qa-report-final.json', summary: result.report?.summary ?? null,
@@ -438,6 +471,7 @@ export async function runPipeline(config) {
     velocity: velocityInfo ? { planPath: 'retime/rife-plan.json', sourceFrames: velocityInfo.sourceFrames, uniqueFrames: velocityInfo.uniqueFrames,
       duplicateFrames: velocityInfo.duplicateFrames, poolCount: velocityInfo.poolCount, factor: velocityInfo.factor, slowmoFactor: velocityInfo.slowmoFactor,
       dedupe: velocityInfo.dedupe ?? true, dedupThreshold: velocityInfo.dedupThreshold ?? DEFAULT_DEDUP_THRESHOLD, minRampGap: velocityInfo.minRampGap ?? 1.2 } : null,
+    upscale: upscaleInfo ? { path: 'upscale/upscale-manifest.json', ...upscaleInfo } : null,
     renderTemp, output: out };
   writeFileSync(path.join(path.dirname(out), 'manifest.json'), JSON.stringify(manifest, null, 1));
   writeFileSync(path.join(workDir, 'manifest.json'), JSON.stringify(manifest, null, 1));
@@ -446,7 +480,7 @@ export async function runPipeline(config) {
 
 async function main() {
   const argv = process.argv.slice(2);
-  if (!argv.length) { console.error('Usage: node openmotion-pro.mjs --video <clip.mp4> [--audio <track.mp3>] --out <result.mp4> [--fps 30] [--width 1280] [--matting auto|none] [--max-heal 3] [--work-dir dir] [--check-deps] [--dry-run]'); process.exitCode = 1; return; }
+  if (!argv.length) { console.error('Usage: node openmotion-pro.mjs --video <clip.mp4> [--audio <track.mp3>] --out <result.mp4> [--fps 30] [--width 1280] [--matting auto|none] [--upscale auto|off] [--max-heal 3] [--work-dir dir] [--check-deps] [--dry-run]'); process.exitCode = 1; return; }
   const args = parseProArgs(argv);
   if (args.checkDeps) {
     const deps = checkDeps({ python: args.python, rife: args.rife });
@@ -455,7 +489,7 @@ async function main() {
     process.exitCode = deps.ready ? 0 : 1; return;
   }
   const config = buildRunConfig(args);
-  if (args.dryRun) { console.log(JSON.stringify({ ...config, steps: ['audio-analysis', 'layer-separation', 'preset-timeline', 'webgl-render', 'qa-audit', 'self-heal', 'audio-mux', 'manifest'] }, null, 2)); return; }
+  if (args.dryRun) { console.log(JSON.stringify({ ...config, steps: ['audio-analysis', 'ai-upscale', 'layer-separation', 'preset-timeline', 'webgl-render', 'qa-audit', 'self-heal', 'audio-mux', 'manifest'] }, null, 2)); return; }
   const res = await runPipeline(config);
   console.log('PRO RUN ' + (res.result.accepted ? 'ACCEPTED' : 'NOT ACCEPTED') + ': ' + res.manifest.qa.summary.pass + '/' + res.manifest.qa.summary.frames + ' QA frames PASS, ' + res.result.iterations + ' iterations -> ' + res.manifest.output);
 }

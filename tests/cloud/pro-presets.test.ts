@@ -102,7 +102,8 @@ test('cleanAnimeEdit: native palette, gentle grade, rim/wrap/bloom, and snap zoo
   assert.equal(atBeat.bloomThreshold, 0.86); assert.equal(atBeat.bloomIntensity, 0.18);
   assert.ok(atBeat.wrapIntensity > 0.2 && atBeat.wrapSize > 0);
   assert.equal(atBeat.rimIntensity, 0.28);
-  assert.equal(atBeat.sharpenStrength, 0.18);
+  assert.equal(atBeat.sharpenStrength, 0.10, 'Stage 21: SR-restored edges need only a light final sharpen');
+  assert.equal(atBeat.clarity, 0.08, 'Stage 21: do not double-sharpen the AI-restored line art');
   assert.ok(atBeat.zoom > 1.01 && atBeat.zoom <= 1.028 + 1e-9, 'subtle snap zoom on strong beat: ' + atBeat.zoom);
   const px = Math.hypot(atBeat.shakeX * 1920, atBeat.shakeY * 1080);
   assert.ok(px >= 4 && px <= 6.0001, '4–6 px micro-shake at 1080p: ' + px);

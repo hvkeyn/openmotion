@@ -340,7 +340,9 @@ export const PRO_PRESETS = {
         contrast: 0.0, blackLift: 0.015, saturation: 1.12, vignette: 0.1, grain: 0.0,
         wrapSize: 0.024, wrapIntensity: 0.45, wrapTint: [1, 1, 1], wrapMode: 'screen',
         rimIntensity: 0.28, rimTint: [1, 1, 1],
-        sharpenStrength: 0.18, clarity: 0.4, halation: 0, anamorphicStreak: 0,
+        // Stage 21: realesr-animevideov3 restores the line art; keep the old
+        // pre-SR sharpening low so the network's edges are not double-sharpened.
+        sharpenStrength: 0.10, clarity: 0.08, halation: 0, anamorphicStreak: 0,
         zoomBlurStrength: 0, spinBlurAngle: 0, letterboxRatio: 0, colorLutPreset: 'none',
       }, overrides);
     },
