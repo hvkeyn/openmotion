@@ -33,5 +33,7 @@ test('Stage 24 flow transitions: reference cuts produce non-overlapping 3-5 fram
   assert.equal(f21.amount, 0, 'shot B eases fully back to rest');
   assert.ok(f19.radialBlur > 0 && f20.radialBlur > 0 && f21.radialBlur > 0, 'radial blur is on all 3 junction frames');
   assert.ok(f19.a < 20 && f20.b === 20, 'outgoing and incoming textures switch at the cut');
-  assert.ok(f19.mix <= 0.5 && f20.mix > 0.5, 'cross-dissolve crosses the cut continuously');
+  assert.equal(f19.mix, 0, 'outgoing frame stays 100% shot A');
+  assert.equal(f20.mix, 1, 'incoming frame stays 100% shot B');
+  assert.notEqual(f17.mix, f20.mix, 'no alpha cross-dissolve / ghost: switch is the peak of the camera impulse');
 });

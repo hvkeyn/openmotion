@@ -1,7 +1,9 @@
-/** Stage 24: flow transition helper for the 19-shot reference montage.
+/** Flow transition helper for the 19-shot reference montage.
  *  Outgoing shot accelerates along cubic-bezier(0.85, 0, 1, 1); the incoming
- *  shot decelerates along cubic-bezier(0, 0, 0.15, 1). Per-frame values are
- *  precomputed so the browser renderer only applies camera/swipe/blur values. */
+ *  shot decelerates along cubic-bezier(0, 0, 0.15, 1). The shot switches at
+ *  the peak of that camera impulse (mix 0 → 1, never an alpha cross-dissolve:
+ *  blending two shots caused ghost/double-exposed faces). Per-frame values
+ *  are precomputed so the browser renderer only applies camera/swipe/blur. */
 
 export const FLOW_OUT_BEZIER = Object.freeze([0.85, 0, 1, 1]);
 export const FLOW_IN_BEZIER = Object.freeze([0, 0, 0.15, 1]);
@@ -30,7 +32,7 @@ export function buildFlowFramePlan({ windows, fps = 24, zoomPulse = FLOW_DEFAULT
   for (const w of windows) {
     const { start, cut, end } = w;
     if (![start, cut, end].every(Number.isInteger) || !(start < cut && cut <= end)) throw new Error('invalid flow window');
-    const before = cut - start, after = end - cut + 1, span = end - start + 1;
+    const before = cut - start, after = end - cut + 1;
     const direction = Number(w.direction ?? 1) < 0 ? -1 : 1;
     for (let i = start; i <= end; i++) {
       if (seen.has(i)) throw new Error('flow windows overlap at frame ' + i);
@@ -43,8 +45,11 @@ export function buildFlowFramePlan({ windows, fps = 24, zoomPulse = FLOW_DEFAULT
         const phase = after > 1 ? (i - cut) / (after - 1) : 0;
         amount = 1 - cubicBezierEase(phase, FLOW_IN_BEZIER); curve = 'in';
       }
-      const p = clamp01((i - start + 1) / (span + 1));
-      const mix = p * p * (3 - 2 * p);
+      // Hard cut at the peak of the camera impulse: the outgoing shot accelerates
+      // into the cut and the incoming shot decelerates from it. Never blend two
+      // different shots: an alpha cross-dissolve leaves ghost/double-exposed faces
+      // and defeats the restored AI detail. The flow is carried by zoom/swipe/blur.
+      const mix = i < cut ? 0 : 1;
       const blurIndex = i - (cut - 1);
       // Always active on exactly the three junction frames (cut-1, cut, cut+1),
       // including the deceleration tail where camera amount has already reached zero.
