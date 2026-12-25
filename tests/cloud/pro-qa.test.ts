@@ -96,6 +96,10 @@ test('SHARPNESS_DROP: Laplacian variance vs source, with DOF/blur presets exempt
   const solved = analyzeFrame(source, { width: W, height: H, preset: 'hardImpact', referenceRgba: source });
   assert.ok(!codes(solved).includes('SHARPNESS_DROP'));
   assert.ok(Math.abs(solved.metrics.sharpnessRatio - 1) < 0.01);
+  // Stage 24: a builder-marked intentional flow-blur frame is exempt, but an
+  // unmarked blurred frame still warns.
+  const flowFrame = analyzeFrame(blurred, { width: W, height: H, preset: 'cleanAnimeEdit', referenceRgba: source, sharpnessExempt: true });
+  assert.ok(!codes(flowFrame).includes('SHARPNESS_DROP'), 'intentional 3-frame radial blur is exempt');
 });
 
 test('auditFrames loads per-frame referenceFile and reports sharpness ratio', async () => {

@@ -39,7 +39,7 @@ export function resolveRenderTempDir(workDir, { minFreeGB = 5, tmpdirPath = tmpd
 
 export function parseProArgs(argv) {
   const out = { video: null, audio: null, out: null, fps: 30, width: 1280, matting: 'auto', maxHeal: 3, workDir: null,
-    model: null, python: null, rife: null, style: 'default', velocity: 'off', upscale: 'off', slowmoFactor: 0.3, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, timeline: null, velocityTimeline: null, customBg: null, midTexture: null, rim: null, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false };
+    model: null, python: null, rife: null, style: 'default', velocity: 'off', upscale: 'off', slowmoFactor: 0.3, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, timeline: null, velocityTimeline: null, customBg: null, midTexture: null, rim: null, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false, losslessFrames: false, outCrf: 18 };
   const map = { '--video': 'video', '--audio': 'audio', '--out': 'out', '--work-dir': 'workDir', '--model': 'model', '--python': 'python', '--rife': 'rife' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -49,6 +49,8 @@ export function parseProArgs(argv) {
     else if (a === '--no-cache') out.noCache = true;
     else if (a === '--no-dedupe') out.noDedupe = true;
     else if (a === '--no-letterbox') out.noLetterbox = true;
+    else if (a === '--lossless-frames') out.losslessFrames = true;
+    else if (a === '--out-crf') out.outCrf = Number(argv[++i]);
     else if (a === '--fps') out.fps = Number(argv[++i]);
     else if (a === '--width') out.width = Number(argv[++i]);
     else if (a === '--max-heal') out.maxHeal = Number(argv[++i]);
@@ -81,7 +83,8 @@ export function parseProArgs(argv) {
   if (out.rim !== null && (!Number.isFinite(out.rim) || out.rim < 0)) throw new Error('--rim must be >= 0');
   if (!Number.isFinite(out.fps) || out.fps <= 0) throw new Error('--fps must be a positive number');
   if (!Number.isFinite(out.width) || out.width < 64) throw new Error('--width must be >= 64');
-  if (!Number.isInteger(out.maxHeal) || out.maxHeal < 1 || out.maxHeal > 10) throw new Error('--max-heal must be an integer 1..10');
+    if (!Number.isInteger(out.maxHeal) || out.maxHeal < 1 || out.maxHeal > 10) throw new Error('--max-heal must be an integer 1..10');
+    if (!Number.isFinite(out.outCrf) || out.outCrf < 1 || out.outCrf > 51) throw new Error('--out-crf must be in 1..51');
   return out;
 }
 
@@ -95,7 +98,8 @@ export function buildRunConfig(args) {
     start: args.start ?? null, duration: args.duration ?? null, preset: args.preset ?? null,
     timeline: args.timeline ? path.resolve(args.timeline) : null, velocityTimeline: args.velocityTimeline ? path.resolve(args.velocityTimeline) : null,
     customBg: args.customBg ? path.resolve(args.customBg) : null, midTexture: args.midTexture ? path.resolve(args.midTexture) : null, rim: args.rim ?? null,
-    dryRun: Boolean(args.dryRun), noCache: Boolean(args.noCache), noDedupe: Boolean(args.noDedupe), noLetterbox: Boolean(args.noLetterbox) };
+    dryRun: Boolean(args.dryRun), noCache: Boolean(args.noCache), noDedupe: Boolean(args.noDedupe), noLetterbox: Boolean(args.noLetterbox),
+    losslessFrames: Boolean(args.losslessFrames), outCrf: args.outCrf ?? 18 };
 }
 
 /** Mask confidence is global for the clip. DOF is only allowed when the
@@ -203,7 +207,7 @@ export function checkDeps({ python, ffmpeg, ffprobe, rife } = {}) {
   return { ready: core, checks };
 }
 
-export function buildSceneHtml({ timeline, overrides, fps, frames, width, height, duration, hasMatting, customBg = null, midTexture = null, rimIntensity = null, maskConfidence = null, noLetterbox = false, flowFrames = [] }) {
+export function buildSceneHtml({ timeline, overrides, fps, frames, width, height, duration, hasMatting, customBg = null, midTexture = null, rimIntensity = null, maskConfidence = null, noLetterbox = false, flowFrames = [], frameExt = 'jpg' }) {
   const L = [];
   // Strong beats are read from the pre-style entry metadata (applyStyleToTimeline
   // keeps originalPreset/peak/intensity). Weak 0.39–0.47 hits stay completely still.
@@ -231,6 +235,7 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     'const STRONG_BEATS = ' + JSON.stringify(strongBeats) + ';',
     'const FLOW_FRAMES = ' + JSON.stringify(flowFrames ?? []) + ';',
     'const FLOW = new Map(FLOW_FRAMES.map(x => [x.frame, x]));',
+    'const FRAME_EXT = ' + JSON.stringify(frameExt) + ';',
     'const FPS = ' + fps + ', N = ' + frames + ', W = ' + width + ', H = ' + height + ';',
     'const CUSTOM_BG = ' + JSON.stringify(customBg) + ';',
     'const MASK_ONLY = HAS_MATTING && !CUSTOM_BG;',
@@ -241,7 +246,7 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     "const pad = i => String(i).padStart(4, '0');",
     'const fgs = HAS_MATTING ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'fg/frame-\' + pad(i + 1) + \'.png\'))) : null;',
     'const bgs = HAS_MATTING && CUSTOM_BG ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'bg/frame-\' + pad(i + 1) + \'.jpg\'))) : null;',
-    'const srcs = (!HAS_MATTING || !CUSTOM_BG) ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'frames/frame-\' + pad(i + 1) + \'.jpg\'))) : null;',
+    'const srcs = (!HAS_MATTING || !CUSTOM_BG) ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'frames/frame-\' + pad(i + 1) + \'.\' + FRAME_EXT))) : null;',
     'const customBgImg = CUSTOM_BG ? await load(CUSTOM_BG) : null;',
     'const midImg = MID_TEX ? await load(MID_TEX) : null;',
     'const comp = new ProCompositor(canvas);',
@@ -277,11 +282,15 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
   return L.join('\n');
 }
 
-async function qaVideo({ workDir, video, timeline, fps, frames, hasMatting, width, height, python, ffmpeg }) {
+async function qaVideo({ workDir, video, timeline, fps, frames, hasMatting, width, height, python, ffmpeg, frameExt = 'jpg', flowFrames = [] }) {
   const qaDir = path.join(workDir, 'qa');
   rmSync(qaDir, { recursive: true, force: true }); mkdirSync(qaDir, { recursive: true });
   const duration = frames / fps;
   const count = Math.max(8, Math.min(16, Math.round(duration * 3)));
+  // Flow windows intentionally blend/zoom/swipe neighboring shots; their
+  // measured sharpness loss vs a single source frame is expected. Mark the
+  // whole intentional window, not only its three radial-blur frames.
+  const intentionalBlurFrames = new Set((flowFrames ?? []).map(f => f.frame));
   const framesQa = [], maskPairs = [], refPairs = [];
   for (let i = 0; i < count; i++) {
     const t = Number((((i + 0.5) * duration) / count).toFixed(3)), file = `t${i}.rgba`;
@@ -289,11 +298,12 @@ async function qaVideo({ workDir, video, timeline, fps, frames, hasMatting, widt
     if (r.status !== 0) throw new Error('QA frame extract failed: ' + String(r.stderr).slice(0, 200));
     const seg = resolveTimelineAt(timeline, t), index = Math.min(frames - 1, Math.floor(t * fps));
     const entry = { file, t, preset: seg.preset, referenceFile: `ref${i}.rgba` };
+    if (intentionalBlurFrames.has(index)) entry.sharpnessExempt = true;
     if (seg.preset === 'hardImpact' && Number.isFinite(seg.peak) && Math.abs(t - seg.peak) <= 0.08) entry.peak = true;
     if (hasMatting) { entry.mask = `mask${i}.rgba`; maskPairs.push([index + 1, path.join(workDir, 'matting', 'fg', `frame-${String(index + 1).padStart(4, '0')}.png`), path.join(qaDir, entry.mask)]); }
     const refSource = hasMatting
       ? path.join(workDir, 'matting', 'frames', `frame-${String(index + 1).padStart(4, '0')}.png`)
-      : path.join(workDir, 'site', 'frames', `frame-${String(index + 1).padStart(4, '0')}.jpg`);
+      : path.join(workDir, 'site', 'frames', `frame-${String(index + 1).padStart(4, '0')}.${frameExt}`);
     refPairs.push([refSource, path.join(qaDir, entry.referenceFile)]);
     framesQa.push(entry);
   }
@@ -385,7 +395,8 @@ export async function runPipeline(config) {
   }
   // Matting cache depends ONLY on source pixels/geometry — NOT on preset/style/customBg/midTexture/rim.
   const mattingSig = mattingCacheSignature(videoForLayers, { fps, width, matting, model: config.model || 'auto' });
-  const baseSig = sha([fileSig(videoForLayers), fps, width, matting, config.model || 'auto', config.velocity || 'off', config.style || 'default', fileSig(config.customBg || ''), fileSig(config.midTexture || ''), config.rim ?? '', config.preset ?? ''].join('|'));
+  const frameExt = config.losslessFrames ? 'png' : 'jpg';
+  const baseSig = sha([fileSig(videoForLayers), fps, width, matting, config.model || 'auto', config.velocity || 'off', config.style || 'default', fileSig(config.customBg || ''), fileSig(config.midTexture || ''), config.rim ?? '', config.preset ?? '', frameExt].join('|'));
 
   let layers = null, maskConfidence = null, W, H, frames;
   if (matting === 'auto') {
@@ -403,22 +414,22 @@ export async function runPipeline(config) {
     // Native-background mode needs the untouched original frame for every
     // matted shot: the isnet alpha is a control mask only, never a replacement.
     const nativeFramesDir = path.join(siteDir, 'frames');
-    if (cache.nativeFramesSig !== mattingSig || !existsSync(path.join(nativeFramesDir, 'frame-0001.jpg'))) {
+    if (cache.nativeFramesSig !== mattingSig || !existsSync(path.join(nativeFramesDir, `frame-0001.${frameExt}`))) {
       rmSync(nativeFramesDir, { recursive: true, force: true }); mkdirSync(nativeFramesDir, { recursive: true });
-      const rf = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', videoForLayers, '-vf', `fps=${fps},scale=${width}:-2`, path.join(nativeFramesDir, 'frame-%04d.jpg')], { encoding: 'utf8' });
+      const rf = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', videoForLayers, '-vf', `fps=${fps},scale=${width}:-2`, path.join(nativeFramesDir, `frame-%04d.${frameExt}`)], { encoding: 'utf8' });
       if (rf.status !== 0) throw new Error('native frame extract failed: ' + String(rf.stderr).slice(0, 200));
       cache.nativeFramesSig = mattingSig;
     }
   } else {
     const framesDir = path.join(siteDir, 'frames');
-    if (cache.framesSig !== baseSig || !existsSync(path.join(framesDir, 'frame-0001.jpg'))) {
+    if (cache.framesSig !== baseSig || !existsSync(path.join(framesDir, `frame-0001.${frameExt}`))) {
       rmSync(framesDir, { recursive: true, force: true }); mkdirSync(framesDir, { recursive: true });
-      const r = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', videoForLayers, '-vf', `fps=${fps},scale=${width}:-2`, path.join(framesDir, 'frame-%04d.jpg')], { encoding: 'utf8' });
+      const r = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', videoForLayers, '-vf', `fps=${fps},scale=${width}:-2`, path.join(framesDir, `frame-%04d.${frameExt}`)], { encoding: 'utf8' });
       if (r.status !== 0) throw new Error('ffmpeg frame extract failed: ' + String(r.stderr).slice(0, 200));
       cache.framesSig = baseSig;
     }
     frames = readdirSync(framesDir).filter(f => /\.(jpg|png)$/i.test(f)).length;
-    const dim = spawnSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0:s=x', path.join(framesDir, 'frame-0001.jpg')], { encoding: 'utf8' }).stdout.trim().split('x').map(Number);
+    const dim = spawnSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0:s=x', path.join(framesDir, `frame-0001.${frameExt}`)], { encoding: 'utf8' }).stdout.trim().split('x').map(Number);
     W = dim[0]; H = dim[1];
   }
   const duration = Number((frames / fps).toFixed(3));
@@ -448,7 +459,7 @@ export async function runPipeline(config) {
   const result = await renderWithSelfHealing({ maxIterations: maxHeal, initialOverrides: authoredOverrides, onIteration: entry => {
       history.push(entry); writeFileSync(path.join(workDir, 'heal-history.json'), JSON.stringify(history, null, 1)); },
     render: (overrides, iteration) => {
-      writeFileSync(path.join(siteDir, 'index.html'), buildSceneHtml({ timeline, overrides, fps, frames, width: W, height: H, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox), flowFrames: timelineData.flowFrames?.frames ?? [] }));
+      writeFileSync(path.join(siteDir, 'index.html'), buildSceneHtml({ timeline, overrides, fps, frames, width: W, height: H, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox), flowFrames: timelineData.flowFrames?.frames ?? [], frameExt }));
       writeFileSync(path.join(siteDir, 'meta.json'), JSON.stringify({ id: 'openmotion-pro', title: 'OpenMotion Pro' }));
       writeFileSync(path.join(siteDir, 'hyperframes.json'), JSON.stringify({ fps, width: W, height: H }, null, 2));
       const renderDir = path.join(workDir, 'renders'); mkdirSync(renderDir, { recursive: true });
@@ -458,7 +469,7 @@ export async function runPipeline(config) {
       if (r.status !== 0) throw new Error('HyperFrames render failed in iteration ' + iteration);
       return videoOut;
     },
-    audit: (videoOut, iteration) => qaVideo({ workDir, video: videoOut, timeline, fps, frames, hasMatting: matting === 'auto', width: W, height: H, python, ffmpeg }),
+    audit: (videoOut, iteration) => qaVideo({ workDir, video: videoOut, timeline, fps, frames, hasMatting: matting === 'auto', width: W, height: H, python, ffmpeg, frameExt, flowFrames: timelineData.flowFrames?.frames ?? [] }),
   });
   const finalVideo = result.video;
   mkdirSync(path.dirname(out), { recursive: true });
@@ -469,7 +480,7 @@ export async function runPipeline(config) {
   const muxTarget = finalMuxTarget(out), muxAlias = muxTarget.alias, muxOut = muxTarget.muxOut;
   const encodeArgs = ['-hide_banner', '-loglevel', 'error', '-y', '-i', finalVideo];
   if (audioSource) encodeArgs.push('-i', audioSource, '-map', '0:v:0', '-map', '1:a:0', '-c:a', 'aac', '-shortest');
-  encodeArgs.push('-c:v', 'libx264', '-crf', '18', '-preset', 'medium', '-pix_fmt', 'yuv420p', muxOut);
+  encodeArgs.push('-c:v', 'libx264', '-crf', String(config.outCrf ?? 18), '-preset', 'medium', '-pix_fmt', 'yuv420p', muxOut);
   const enc = spawnSync(ffmpeg, encodeArgs, { encoding: 'utf8', windowsHide: true });
   if (enc.status !== 0) { if (muxAlias) rmSync(muxAlias, { force: true }); throw new Error('final encode/mux failed: ' + String(enc.stderr).slice(0, 200)); }
   if (muxAlias) { rmSync(out, { force: true }); renameSync(muxAlias, out); }
@@ -478,7 +489,7 @@ export async function runPipeline(config) {
   const presetCounts = timeline.reduce((m, e) => ((m[e.preset] = (m[e.preset] ?? 0) + 1), m), {});
   const manifest = { schema: PRO_RUN_SCHEMA, createdAt: new Date().toISOString(),
     input: { video, audio: audioSource, audioSource: audioSource ? (config.audio ? 'file' : 'video-track') : 'none' },
-    config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null, noDedupe: Boolean(config.noDedupe), noLetterbox: Boolean(config.noLetterbox), upscale: config.upscale || 'off', maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE },
+    config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null, noDedupe: Boolean(config.noDedupe), noLetterbox: Boolean(config.noLetterbox), upscale: config.upscale || 'off', maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, losslessFrames: Boolean(config.losslessFrames), outCrf: config.outCrf ?? 18 },
     timeline: { path: 'audio-timeline.json', trimmedPath: 'audio-timeline-trimmed.json', default: Boolean(timelineData.default), entries: timeline.length, presetCounts,
       flowTransitionFrames: timelineData.flowFrames?.frames?.length ?? 0,
       authored: config.timeline ?? null, velocityTimeline: config.velocityTimeline ?? null },

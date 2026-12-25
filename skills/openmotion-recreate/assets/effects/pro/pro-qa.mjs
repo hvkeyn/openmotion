@@ -45,7 +45,7 @@ export function laplacianVariance(rgba, { width, height }) {
 }
 
 /** One RGBA frame (Uint8Array/Uint8ClampedArray of w*h*4) and optional alpha mask (w*h bytes, 0..255). */
-export function analyzeFrame(rgba, { width, height, mask = null, preset = null, peak = false, thresholds = {}, referenceRgba = null, referenceSharpness = null } = {}) {
+export function analyzeFrame(rgba, { width, height, mask = null, preset = null, peak = false, thresholds = {}, referenceRgba = null, referenceSharpness = null, sharpnessExempt = false } = {}) {
   const t = { ...DEFAULT_THRESHOLDS, ...thresholds };
   const n = width * height;
   const luma = new Float32Array(n);
@@ -126,8 +126,8 @@ export function analyzeFrame(rgba, { width, height, mask = null, preset = null, 
   if (p90 < t.p90Min) issues.push({ code: 'DARK_FRAME', severity: 'WARN', value: Number(p90.toFixed(3)), message: `p90 luma ${p90.toFixed(2)} is very dark`,
     recommendation: 'raise exposure / lower vignette' });
   if (p10 > t.p10Max) issues.push({ code: 'WASHED_OUT', severity: 'WARN', value: Number(p10.toFixed(3)), message: `p10 luma ${p10.toFixed(2)} is white` });
-  const sharpnessExempt = Array.isArray(t.sharpnessExemptPresets) && t.sharpnessExemptPresets.includes(preset);
-  if (sharpnessRatio !== null && !sharpnessExempt && sharpnessRatio < 1 - t.sharpnessDrop) issues.push({ code: 'SHARPNESS_DROP', severity: 'WARN',
+const presetSharpnessExempt = Array.isArray(t.sharpnessExemptPresets) && t.sharpnessExemptPresets.includes(preset);
+if (sharpnessRatio !== null && !sharpnessExempt && !presetSharpnessExempt && sharpnessRatio < 1 - t.sharpnessDrop) issues.push({ code: 'SHARPNESS_DROP', severity: 'WARN',
     value: { ratio: Number(sharpnessRatio.toFixed(4)), sharpness: Number(sharpness.toFixed(6)), reference: Number(refSharpness.toFixed(6)) },
     limit: Number((1 - t.sharpnessDrop).toFixed(3)),
     message: `Laplacian sharpness dropped ${((1 - sharpnessRatio) * 100).toFixed(1)}% vs source (${sharpness.toFixed(5)} vs ${refSharpness.toFixed(5)})`,
@@ -157,7 +157,7 @@ export async function auditFrames(framesDir, presetTimeline = [], options = {}) 
     const referenceRgba = frame.referenceFile ? new Uint8Array(await readFile(path.join(framesDir, frame.referenceFile))) : null;
     const slot = presetTimeline.find(item => (frame.t ?? 0) >= item.start && (frame.t ?? 0) < item.end);
     const preset = frame.preset ?? slot?.preset ?? null, peak = frame.peak ?? slot?.peak ?? false;
-    frames.push({ file: frame.file, t: frame.t ?? null, ...analyzeFrame(rgba, { width, height, mask: frameMask, preset, peak, thresholds: options.thresholds, referenceRgba }),
+    frames.push({ file: frame.file, t: frame.t ?? null, ...analyzeFrame(rgba, { width, height, mask: frameMask, preset, peak, thresholds: options.thresholds, referenceRgba, sharpnessExempt: Boolean(frame.sharpnessExempt) }),
       thresholds: options.thresholds ?? {} });
   }
   const byPreset = {};

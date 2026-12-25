@@ -340,15 +340,15 @@ export const PRO_PRESETS = {
       return applyPresetOverrides({
         ...gradeBase, ...wrapBase, zoom: 1 + 0.028 * energy, rotate: 0,
         shakeX: sx / Math.max(1, width), shakeY: sy / Math.max(1, height), chroma: 0, distort: 0,
-        bloomThreshold: 0.85, bloomKnee: 0.12, bloomRadius: 1, bloomIntensity: 0.14,
-        // Stage 24 Cinematic Contrast: deep blacks (zero lift), strong S-curve,
-        // richer colour and a slightly lower exposure; highlights above .85 glow.
-        contrast: 0.52, blackLift: 0.0, saturation: 1.24, exposure: 0.95, vignette: 0.2, grain: 0.0,
+        bloomThreshold: 0.85, bloomKnee: 0.12, bloomRadius: 1, bloomIntensity: 0.12,
+        // Stage 25 clean master: deeper blacks with a moderate S-curve, no
+        // crushed shadows, and restrained colour; highlights above .85 glow.
+        contrast: 0.30, blackLift: 0.0, saturation: 1.15, exposure: 0.98, vignette: 0.15, grain: 0.0,
         wrapSize: 0.024, wrapIntensity: 0.45, wrapTint: [1, 1, 1], wrapMode: 'screen',
         rimIntensity: 0.28, rimTint: [1, 1, 1],
         // Native 1080p source / restored line art: keep sharpening gentle so
         // compression texture is not amplified (Stage 22 YouTube master).
-        sharpenStrength: 0.10, clarity: 0.10, halation: 0, anamorphicStreak: 0,
+        sharpenStrength: 0.16, clarity: 0.16, halation: 0, anamorphicStreak: 0,
         zoomBlurStrength: 0, spinBlurAngle: 0, letterboxRatio: 0, colorLutPreset: 'none',
       }, overrides);
     },

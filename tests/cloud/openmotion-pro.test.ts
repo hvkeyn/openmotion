@@ -31,6 +31,12 @@ test('argument parser + run config: flags, defaults, paths and work-dir', () => 
   assert.equal(defaults.maxHeal, 3);
   assert.equal(defaults.upscale, 'off');
   assert.equal(defaults.maxFlowMae, 0.042);
+  assert.equal(defaults.losslessFrames, false);
+  assert.equal(defaults.outCrf, 18);
+  const quality = buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--lossless-frames', '--out-crf', '12']));
+  assert.equal(quality.losslessFrames, true);
+  assert.equal(quality.outCrf, 12);
+  assert.throws(() => parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--out-crf', '0']));
   assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--max-flow-mae', '0.05'])).maxFlowMae, 0.05);
   assert.throws(() => parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--max-flow-mae', '0']));
   const authored = buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--timeline', 'amv-plan.json', '--velocity-timeline', 'velocity.json']));
@@ -197,7 +203,8 @@ test('Stage 19 native-background mode loads original frames (not inpaint), uses 
   const native = buildSceneHtml(base);
   assert.ok(native.includes('const MASK_ONLY = HAS_MATTING && !CUSTOM_BG;'));
   assert.ok(native.includes('const bgs = HAS_MATTING && CUSTOM_BG ?'), 'native mode must not load inpaint clean plates');
-  assert.ok(native.includes("const srcs = (!HAS_MATTING || !CUSTOM_BG) ? await Promise.all(Array.from({ length: N }, (_, i) => load('frames/frame-' + pad(i + 1) + '.jpg'))) : null;"));
+  assert.ok(native.includes("const srcs = (!HAS_MATTING || !CUSTOM_BG) ? await Promise.all(Array.from({ length: N }, (_, i) => load('frames/frame-' + pad(i + 1) + '.' + FRAME_EXT))) : null;"));
+  assert.ok(native.includes("const FRAME_EXT = \"jpg\";"));
   assert.ok(native.includes('if (HAS_MATTING) { const b = CUSTOM_BG ? (customBgImg ?? bgs[0]) : srcs[0];'));
   assert.ok(native.includes('const b = CUSTOM_BG ? (customBgImg ?? bgs[i]) : srcs[i];'), 'original frame is the bg input when customBg is absent');
   assert.ok(native.includes('if (MASK_ONLY) { o.bgParallaxScale = 1; o.fgScale = 1; o.fgOffset = [0, 0]; }'));
