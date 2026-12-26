@@ -291,7 +291,7 @@ def main():
         cov = [float(x.mean()) for x in alphas]
         low_share = sum(1 for m in cov if m < 0.03) / max(1, len(cov))
         if low_share > 0.15 or float(np.median(cov)) < 0.02:
-            for alt in ('isnet-general-use', 'u2net', 'u2net_human_seg', 'birefnet-general-lite'):
+            for alt in ('birefnet-general-lite', 'isnet-general-use', 'u2net', 'u2net_human_seg'):
                 try:
                     name2, fn2, _reasons2 = backend(alt)
                     if not name2.startswith('rembg:'):
