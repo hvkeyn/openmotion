@@ -40,7 +40,7 @@ export function resolveRenderTempDir(workDir, { minFreeGB = 5, tmpdirPath = tmpd
 
 export function parseProArgs(argv) {
   const out = { video: null, audio: null, out: null, fps: 30, width: 1280, matting: 'auto', maxHeal: 3, workDir: null,
-    model: null, python: null, rife: null, style: 'default', velocity: 'off', upscale: 'off', slowmoFactor: 0.3, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, timeline: null, velocityTimeline: null, customBg: null, midTexture: null, rim: null, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false, losslessFrames: false, outCrf: 18, preflight: true };
+    model: null, python: null, rife: null, style: 'default', velocity: 'off', upscale: null, slowmoFactor: 0.3, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, timeline: null, velocityTimeline: null, customBg: null, midTexture: null, rim: null, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false, losslessFrames: false, outCrf: 18, preflight: true };
   const map = { '--video': 'video', '--audio': 'audio', '--out': 'out', '--work-dir': 'workDir', '--model': 'model', '--python': 'python', '--rife': 'rife' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -77,7 +77,7 @@ export function parseProArgs(argv) {
   if (!['auto', 'none'].includes(out.matting)) throw new Error('--matting must be auto or none');
   if (!PRO_STYLES.includes(out.style)) throw new Error('--style must be one of ' + PRO_STYLES.join('|'));
   if (!['auto', 'off'].includes(out.velocity)) throw new Error('--velocity must be auto or off');
-  if (!['auto', 'off'].includes(out.upscale)) throw new Error('--upscale must be auto or off');
+  if (out.upscale !== null && !['auto', 'off'].includes(out.upscale)) throw new Error('--upscale must be auto or off');
   if (!(out.slowmoFactor > 0.05 && out.slowmoFactor <= 1)) throw new Error('--slowmo-factor must be in (0.05, 1]');
   if (!(out.maxFlowMae > 0 && out.maxFlowMae <= 1)) throw new Error('--max-flow-mae must be in (0, 1]');
   if (out.start !== null && (!Number.isFinite(out.start) || out.start < 0)) throw new Error('--start must be >= 0');
@@ -91,13 +91,22 @@ export function parseProArgs(argv) {
   return out;
 }
 
+/** Stage 18: auto SR for authored "sharp" styles, sub-1080p sources or compressed sources.
+ * bitrate heuristic: under 0.09 bit per pixel per frame (~2.5 Mbps for 720p30). */
+export function shouldAutoUpscale({ style = 'default', sourceWidth = 0, sourceHeight = 0, bitrate = 0, fps = 30 } = {}) {
+  if (['remaster', 'epic', 'action'].includes(style)) return true;
+  if (sourceWidth > 0 && sourceHeight > 0 && Math.min(sourceWidth, sourceHeight) < 1024) return true;
+  if (bitrate > 0 && sourceWidth > 0 && sourceHeight > 0 && fps > 0 && bitrate / (sourceWidth * sourceHeight * fps) < 0.09) return true;
+  return false;
+}
+
 export function buildRunConfig(args) {
   if (!args.video || !args.out) throw new Error('--video and --out are required');
   const out = path.resolve(args.out), video = path.resolve(args.video), audio = args.audio ? path.resolve(args.audio) : null;
   const workDir = args.workDir ? path.resolve(args.workDir) : path.join(path.dirname(out), path.basename(out).replace(/\.mp4$/i, '') + '.work');
   return { schema: PRO_RUN_SCHEMA, video, audio, out, workDir, fps: args.fps ?? 30, width: args.width ?? 1280,
     matting: args.matting ?? 'auto', maxHeal: args.maxHeal ?? 3, model: args.model || 'auto', style: args.style || 'default',
-    velocity: args.velocity || 'off', upscale: args.style === 'remaster' ? 'auto' : (args.upscale ?? 'off'), slowmoFactor: args.slowmoFactor ?? 0.3, maxFlowMae: args.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE,
+    velocity: args.velocity || 'off', upscale: args.style === 'remaster' ? 'auto' : (args.upscale ?? 'off'), upscaleAuto: args.upscale == null, slowmoFactor: args.slowmoFactor ?? 0.3, maxFlowMae: args.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE,
     start: args.start ?? null, duration: args.duration ?? null, preset: args.preset ?? null,
     timeline: args.timeline ? path.resolve(args.timeline) : null, velocityTimeline: args.velocityTimeline ? path.resolve(args.velocityTimeline) : null,
     customBg: args.customBg ? path.resolve(args.customBg) : null, midTexture: args.midTexture ? path.resolve(args.midTexture) : null, rim: args.rim ?? null, hud: args.hud ? path.resolve(args.hud) : null,
@@ -389,7 +398,10 @@ export async function runPipeline(config) {
   for (const file of ['pro-math.mjs', 'pro-compositor.mjs', 'pro-presets.mjs', 'pro-effects.mjs', 'pro-audio.mjs', 'pro-qa.mjs', 'pro-healer.mjs', 'pro-flow.mjs']) copyFileSync(path.join(HERE, file), path.join(metaDir, file));
   copyFileSync(path.join(REPO, 'node_modules/gsap/dist/gsap.min.js'), path.join(metaDir, 'gsap.min.js'));
   const cli = process.env.HYPERFRAMES_CLI || path.join(REPO, 'node_modules/hyperframes/bin/hyperframes.mjs');
-  const probe = JSON.parse(spawnSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height:format=duration', '-of', 'json', video], { encoding: 'utf8' }).stdout || '{}');
+  const probe = JSON.parse(spawnSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,bit_rate:format=duration,bit_rate', '-of', 'json', video], { encoding: 'utf8' }).stdout || '{}');
+  const probeStream = probe.streams?.[0] ?? {};
+  const sourceWidth = Number(probeStream.width || 0), sourceHeight = Number(probeStream.height || 0);
+  const sourceBitrate = Number(probeStream.bit_rate || probe.format?.bit_rate || 0);
   const hasAudioInVideo = spawnSync(ffprobe, ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', video], { encoding: 'utf8' }).stdout.trim().length > 0;
   const audioSource = config.audio || (hasAudioInVideo ? video : null);
   const cacheFile = path.join(workDir, 'cache.json');
@@ -399,8 +411,12 @@ export async function runPipeline(config) {
   // Stage 21: optional AI anime super-resolution on the unique source frames,
   // before RIFE sampling and before matting. A lossless 4:4:4 intermediate
   // keeps restored line art intact until the final delivery encode.
-  let upscaleInfo = null, videoForUpscale = video;
-  if ((config.upscale || 'off') === 'auto') {
+  let upscaleInfo = null, videoForUpscale = video, upscaleMs = 0;
+  const upscaleWanted = config.upscale === 'auto' || (config.upscaleAuto === true && shouldAutoUpscale({ style: config.style || 'default', sourceWidth, sourceHeight, bitrate: sourceBitrate, fps }));
+  const upscaleDecision = { wanted: upscaleWanted, auto: Boolean(config.upscaleAuto), requested: config.upscale || 'off', style: config.style || 'default', sourceWidth, sourceHeight, sourceBitrate, heuristic: shouldAutoUpscale({ style: config.style || 'default', sourceWidth, sourceHeight, bitrate: sourceBitrate, fps }) };
+  if (!upscaleWanted && config.upscaleAuto) upscaleDecision.reason = (sourceWidth > 0 && Math.min(sourceWidth, sourceHeight) >= 1024 && ['remaster', 'epic', 'action'].indexOf(config.style || 'default') < 0) ? 'source >= 1080p and bitrate above low-bitrate heuristic' : 'auto disabled';
+  if (upscaleWanted) {
+    const upscaleClock = Date.now();
     const upscaleDir = path.join(workDir, 'upscale'), upscaleManifest = path.join(upscaleDir, 'upscale-manifest.json');
     const upscaleVideoPath = path.join(upscaleDir, 'upscaled.mp4');
     const upscaleSig = upscaleCacheSignature({ video: fileSig(video), fps, width,
@@ -413,7 +429,9 @@ export async function runPipeline(config) {
       cache.upscaleSig = upscaleSig; writeFileSync(cacheFile, JSON.stringify(cache, null, 1));
     }
     videoForUpscale = upscaleVideoPath;
+    upscaleMs = Date.now() - upscaleClock; timings.upscaleMs = upscaleMs;
   }
+  timings.upscaleMs = upscaleMs;
   // An authored montage timeline is a fidelity-critical master too: keep the
   // RIFE intermediate lossless, like the Real-ESRGAN path.
   const losslessIntermediate = Boolean(upscaleInfo) || Boolean(config.timeline);
@@ -555,7 +573,7 @@ export async function runPipeline(config) {
       const renderDir = path.join(workDir, 'renders'); mkdirSync(renderDir, { recursive: true });
       const videoOut = path.join(renderDir, `iter-${iteration}.mp4`);
       const r = spawnSync(process.execPath, [cli, 'render', siteDir, '--output', videoOut, '--fps', String(fps), '--quality', 'high'],
-        { stdio: 'inherit', env: { ...process.env, TEMP: renderTemp.tempDir, TMP: renderTemp.tempDir } });
+        { stdio: 'inherit', env: { ...process.env, TEMP: renderTemp.tempDir, TMP: renderTemp.tempDir, PRODUCER_BROWSER_GPU_MODE: 'hardware' } });
       if (r.status !== 0) throw new Error('HyperFrames render failed in iteration ' + iteration);
       highRenderMs += Date.now() - renderClock; highRenderCalls++;
       return videoOut;
@@ -596,6 +614,7 @@ export async function runPipeline(config) {
       duplicateFrames: velocityInfo.duplicateFrames, poolCount: velocityInfo.poolCount, factor: velocityInfo.factor, slowmoFactor: velocityInfo.slowmoFactor,
       dedupe: velocityInfo.dedupe ?? true, dedupThreshold: velocityInfo.dedupThreshold ?? DEFAULT_DEDUP_THRESHOLD, minRampGap: velocityInfo.minRampGap ?? 1.2 } : null,
     upscale: upscaleInfo ? { path: 'upscale/upscale-manifest.json', ...upscaleInfo } : null,
+    upscaleDecision,
     renderTemp, output: out };
   writeFileSync(path.join(path.dirname(out), 'manifest.json'), JSON.stringify(manifest, null, 1));
   writeFileSync(path.join(workDir, 'manifest.json'), JSON.stringify(manifest, null, 1));

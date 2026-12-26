@@ -243,3 +243,19 @@ test('Stage 17 scene HTML: sequence customBg/mid, depth and HUD generator are wi
   assert.equal(c.hud, path.resolve('hud.json'));
 });
 
+
+import { shouldAutoUpscale } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
+test('Stage 18 auto-upscale heuristic: epic/action/remaster, sub-1080p and low bitrate', () => {
+  assert.equal(shouldAutoUpscale({ style: 'remaster', sourceWidth: 1920, sourceHeight: 1080, bitrate: 8e6 }), true);
+  assert.equal(shouldAutoUpscale({ style: 'epic', sourceWidth: 1920, sourceHeight: 1080, bitrate: 8e6 }), true);
+  assert.equal(shouldAutoUpscale({ style: 'action', sourceWidth: 1920, sourceHeight: 1080, bitrate: 8e6 }), true);
+  assert.equal(shouldAutoUpscale({ style: 'default', sourceWidth: 1280, sourceHeight: 720, bitrate: 6e6 }), true);
+  assert.equal(shouldAutoUpscale({ style: 'default', sourceWidth: 1920, sourceHeight: 1080, bitrate: 8e6 }), false);
+  assert.equal(shouldAutoUpscale({ style: 'default', sourceWidth: 1920, sourceHeight: 1080, bitrate: 1.2e6 }), true, 'low bpp triggers auto');
+  assert.equal(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4']).upscale, null);
+  const c = buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4']));
+  assert.equal(c.upscaleAuto, true);
+  assert.equal(c.upscale, 'off');
+  assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--upscale', 'off'])).upscaleAuto, false);
+  assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--style', 'epic'])).upscaleAuto, true);
+});

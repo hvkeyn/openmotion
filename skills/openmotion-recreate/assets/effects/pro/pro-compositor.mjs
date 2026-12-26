@@ -99,7 +99,7 @@ uniform vec2 uResolution;
 uniform float uBloomIntensity, uHasFg, uMaskOnly, uWrapSize, uWrapIntensity, uWrapMode;
 uniform float uDofPx, uWrapMix, uExposure;
 uniform float uScanlineStrength, uScanlineCount, uChromaBleed, uRetroJitter, uVignetteWarmth, uBlackLift;
-uniform float uHasMid, uFgScale, uRimIntensity;
+uniform float uHasMid, uFgScale, uRimIntensity, uMaskedBloom;
 uniform vec2 uFgOffset;
 uniform vec3 uRimTint;
 uniform float uSharpenStrength, uClarity, uHalation, uAnamorphicStreak, uGlitchAmount, uRgbSplitDir, uZoomBlurStrength, uSpinBlurAngle, uLetterboxRatio, uColorLutPreset, uRadialBlur;
@@ -126,6 +126,18 @@ vec2 depthBgUv(vec2 uv) {
   return (p - 0.5) / 1.04 + 0.5;
 }
 vec2 hudUv(vec2 uv) { return clamp(uv + uHudShake + uHudParallaxOffset, 0.0, 1.0); }
+float bloomMaskAt(vec2 uv) {
+  if (uHasFg < 0.5 || uMaskedBloom < 0.5) return 1.0;
+  float fa;
+  if (uMaskOnly > 0.5) fa = clamp(texture(uScene, uv).a, 0.0, 1.0);
+  else fa = clamp(texture(uFg, fgUv(uv)).a, 0.0, 1.0);
+  vec4 nb = texture(uWrapNarrow, uv), wb = texture(uWrapWide, uv);
+  vec4 bl = mix(nb, wb, uWrapMix);
+  float eroded = uMaskOnly > 0.5 ? smoothstep(0.45, 0.78, bl.a) : smoothstep(0.55, 0.92, bl.a);
+  float edgeBand = fa * (1.0 - eroded);
+  float fgGlow = clamp(fa + edgeBand, 0.0, 1.0);
+  return mix(0.30, 1.0, fgGlow);
+}
 // Neighbourhoods for the final-composite filters. These sample the same
 // background + bloom + foreground (with Light Wrap/Rim strictly on the alpha
 // edge band) that main() composes, so sharpen/clarity/halation/streak also see
@@ -134,7 +146,7 @@ vec2 hudUv(vec2 uv) { return clamp(uv + uHudShake + uHudParallaxOffset, 0.0, 1.0
 vec3 compositeAt(vec2 uv) {
   vec3 bg = texture(uScene, depthBgUv(uv)).rgb;
   if (uHasMid > 0.5) { vec4 mm = texture(uMid, uv); bg = mix(bg, pow(max(mm.rgb, 0.0), vec3(2.2)), clamp(mm.a, 0.0, 1.0)); }
-  bg += texture(uBloom, uv).rgb * uBloomIntensity;
+  bg += texture(uBloom, uv).rgb * uBloomIntensity * bloomMaskAt(uv);
   if (uHasFg > 0.5) {
     float fa; vec3 fg = vec3(0.0);
     if (uMaskOnly > 0.5) fa = clamp(texture(uScene, uv).a, 0.0, 1.0);
@@ -203,7 +215,7 @@ void main() {
     vec4 m = texture(uMid, uv);
     base = mix(base, pow(max(m.rgb, 0.0), vec3(2.2)), clamp(m.a, 0.0, 1.0));
   }
-  vec3 col = base + texture(uBloom, uv).rgb * uBloomIntensity;
+  vec3 col = base + texture(uBloom, uv).rgb * uBloomIntensity * bloomMaskAt(uv);
   // VHS chroma bleed is applied to the BACKGROUND composite only (before foreground is drawn), so shifted background chroma can never bleed through the cut-out FG.
   if (uChromaBleed > 0.00001) {
     vec3 shifted = texture(uScene, uv + vec2(uChromaBleed, 0.0)).rgb + texture(uBloom, uv).rgb * uBloomIntensity;
@@ -507,7 +519,7 @@ export class ProCompositor {
       bloomThreshold = 0.66, bloomKnee = 0.18, bloomRadius = 1, bloomIntensity = 0.35,
       contrast = 0.3, saturation = 1.05, vignette = 0.25, grain = 0.008,
       wrapSize = 0.02, wrapIntensity = 0.5, wrapTint = [1, 1, 1], wrapMode = 'screen', motionBlur = true, motionBlurSamples = 14,
-      dofFocusDistance = 0, dofBlurRadius = 0, dofAperture = 0, dofBgDepth = 1, exposure = 1,
+      dofFocusDistance = 0, dofBlurRadius = 0, dofAperture = 0, dofBgDepth = 1, exposure = 1, maskedBloom = true,
       scanlineStrength = 0, scanlineCount = 240, chromaBleed = 0, retroJitter = 0, vignetteWarmth = 0, blackLift = 0,
       bgParallaxScale = 1, fgScale = 1, fgOffset = [0, 0], rimIntensity = 0, rimTint = [1, 0.92, 0.75],
       sharpenStrength = 0, clarity = 0, halation = 0, anamorphicStreak = 0, glitchAmount = 0, rgbSplitDir = 0, radialBlur = 0,
@@ -586,6 +598,7 @@ export class ProCompositor {
     if (this.tex[2]) this.bind(2, this.tex[2], f.uFg);
     if (this.tex[3]) this.bind(5, this.tex[3], f.uMid);
     gl.uniform1f(f.uHasMid, this.hasMid && this.tex[3] ? 1 : 0);
+    gl.uniform1f(f.uMaskedBloom, maskedBloom ? 1 : 0);
     gl.uniform1f(f.uFgScale, fgScale); gl.uniform2f(f.uFgOffset, fgOffset[0], fgOffset[1]);
     gl.uniform1f(f.uRimIntensity, rimIntensity); gl.uniform3f(f.uRimTint, rimTint[0], rimTint[1], rimTint[2]);
     this.bind(3, this.wrap[1].texture, f.uWrapNarrow); this.bind(4, this.wrap[2].texture, f.uWrapWide);

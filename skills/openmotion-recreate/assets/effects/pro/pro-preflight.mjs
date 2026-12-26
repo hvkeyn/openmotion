@@ -47,11 +47,12 @@ export async function preflightAudit(options) {
   const server = await serveDir(siteDir); const port = server.address().port;
   let browser;
   try {
-    browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ['--no-sandbox', '--ignore-gpu-blocklist', '--enable-webgl', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+    browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ['--no-sandbox', '--ignore-gpu-blocklist', '--enable-webgl', '--use-gl=angle', '--use-angle=d3d11', '--enable-gpu-rasterization'] });
     const page = await browser.newPage();
     page.on('pageerror', () => {});
     await page.goto(`http://127.0.0.1:${port}/${htmlFile}`, { waitUntil: 'load', timeout: timeoutMs });
     await page.waitForFunction('typeof window.__proRenderAt === "function"', { timeout: timeoutMs });
+    const gpuRenderer = await page.evaluate(() => { const c = document.createElement('canvas'); const g = c.getContext('webgl2'); if (!g) return null; const e = g.getExtension('WEBGL_debug_renderer_info'); return e ? String(g.getParameter(e.UNMASKED_RENDERER_WEBGL)) : String(g.getParameter(g.RENDERER)); });
     const dims = await page.evaluate(() => { const c = document.getElementById('gl'); return { width: c.width, height: c.height }; });
     for (let i = 0; i < times.length; i++) {
       const dataUrl = await page.evaluate((t) => { window.__proRenderAt(t); const c = document.getElementById('gl'); return c.toDataURL('image/png'); }, times[i]);
@@ -83,7 +84,7 @@ export async function preflightAudit(options) {
     }
     writeFileSync(path.join(outDir, 'index.json'), JSON.stringify({ width: dims.width || width, height: dims.height || height, frames: indexFrames }));
     const report = await auditFrames(outDir, []);
-    report.preflight = { times, frames: indexFrames.length, width: dims.width || width, height: dims.height || height };
+    report.preflight = { times, frames: indexFrames.length, width: dims.width || width, height: dims.height || height, renderer: gpuRenderer };
     writeFileSync(path.join(outDir, 'qa-report.json'), JSON.stringify(report, null, 1));
     return report;
   } finally {

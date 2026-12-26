@@ -9,3 +9,4 @@ export declare function mattingCacheSignature(videoFile: string, options?: { fps
 export declare function buildSceneHtml(options: any): string;
 export declare function checkDeps(options?: { python?: string; ffmpeg?: string; ffprobe?: string; rife?: string }): { ready: boolean; checks: { name: string; ok: boolean; detail: string; install: string }[] };
 export declare function runPipeline(config: any): Promise<any>;
+export declare function shouldAutoUpscale(input?: { style?: string; sourceWidth?: number; sourceHeight?: number; bitrate?: number; fps?: number }): boolean;
