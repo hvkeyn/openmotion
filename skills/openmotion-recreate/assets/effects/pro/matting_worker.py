@@ -162,6 +162,21 @@ def calibrate_alpha(alpha, low=0.08, high=0.85):
     return np.clip(a, 0.0, 1.0)
 
 
+
+def decontaminate_edge(img, alpha, sigma=2.0):
+    """Replace background-contaminated RGB in the transparent boundary band with
+    a foreground colour estimate (alpha-weighted neighbour blur). Interior pixels stay untouched."""
+    a = alpha.astype(np.float32)
+    if float(a.min()) >= 0.995 or float(a.max()) <= 0.005:
+        return img
+    src = img.astype(np.float32)
+    af = a[..., None]
+    weight = cv2.GaussianBlur(a, (0, 0), sigma)[..., None]
+    est = cv2.GaussianBlur(src * af, (0, 0), sigma) / np.maximum(weight, 1e-4)
+    band = np.clip((0.96 - a) / 0.30, 0.0, 1.0)[..., None]
+    out = src * (1.0 - band) + est * band
+    return np.clip(out, 0.0, 255.0).astype(np.uint8)
+
 def clean_plate(img, alpha, dilate_px=10):
     """Inpaint the dilated foreground area -> a clean background plate (no character ghosting)."""
     h, w = img.shape[:2]
@@ -337,7 +352,8 @@ def main():
         alpha = guided_filter_alpha(img, alphas[index]) if name == 'grabcut' else alphas[index]
         alpha = calibrate_alpha(alpha)
         boundary_scores.append(boundary_confidence(alpha))
-        rgba = np.dstack([img, (np.clip(alpha, 0, 1) * 255).astype(np.uint8)])
+        rgba_rgb = img if name == 'grabcut' else decontaminate_edge(img, alpha)
+        rgba = np.dstack([rgba_rgb, (np.clip(alpha, 0, 1) * 255).astype(np.uint8)])
         stem = 'frame-%04d' % (index + 1)
         cv2.imwrite(str(out / 'fg' / (stem + '.png')), rgba)
         clean, mask = clean_plate(img, alpha, a.dilate)
