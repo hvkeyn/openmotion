@@ -10,7 +10,7 @@ import path from 'node:path';
 export const PRO_QA_SCHEMA = 'openmotion.qa-report.v1';
 
 export const DEFAULT_THRESHOLDS = {
-  clipLuma: 0.98, clipShare: 0.05, impactClipShare: 0.25,
+  clipLuma: 0.93, clipShare: 0.05, impactClipShare: 0.25,
   edgeContrast: 0.32, edgeColor: 0.45, edgeBandPx: 4,
   borderDarkShare: 0.02, borderRatioMin: 0.45, borderPx: 2,
   rangeMin: 0.25, p90Min: 0.22, p10Max: 0.86,
@@ -209,3 +209,4 @@ export function selectPreflightTimes(timeline = [], duration = 0, { max = 12 } =
   while (picked.length > max) picked.pop();
   return picked.sort((a, b) => a - b);
 }
+

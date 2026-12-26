@@ -104,8 +104,8 @@ uniform vec2 uFgOffset;
 uniform vec3 uRimTint;
 uniform float uSharpenStrength, uClarity, uHalation, uAnamorphicStreak, uGlitchAmount, uRgbSplitDir, uZoomBlurStrength, uSpinBlurAngle, uLetterboxRatio, uColorLutPreset, uRadialBlur;
 uniform sampler2D uDepth, uHud;
-uniform float uHasDepth, uDepthStrength, uDofFocusDistance, uDebandStrength, uHasHud, uHudParallaxScale, uHudZoom, uHudRotate;
-uniform vec2 uParallaxOffset, uHudShake;
+uniform float uHasDepth, uDepthStrength, uDofFocusDistance, uDebandStrength, uHasHud;
+uniform vec2 uParallaxOffset, uHudShake, uHudParallaxOffset;
 uniform vec3 uWrapTint;
 uniform float uContrast, uSaturation, uVignette, uGrain, uTime;
 out vec4 outColor;
@@ -125,12 +125,7 @@ vec2 depthBgUv(vec2 uv) {
   vec2 p = uv + uParallaxOffset * (1.0 - d) * uDepthStrength;
   return (p - 0.5) / 1.04 + 0.5;
 }
-vec2 hudUv(vec2 uv) {
-  vec2 q = uv - 0.5;
-  float a = radians(uHudRotate);
-  q = mat2(cos(a), -sin(a), sin(a), cos(a)) * q / max(0.0001, uHudZoom * uHudParallaxScale);
-  return q + 0.5 + uHudShake;
-}
+vec2 hudUv(vec2 uv) { return clamp(uv + uHudShake + uHudParallaxOffset, 0.0, 1.0); }
 // Neighbourhoods for the final-composite filters. These sample the same
 // background + bloom + foreground (with Light Wrap/Rim strictly on the alpha
 // edge band) that main() composes, so sharpen/clarity/halation/streak also see
@@ -163,7 +158,6 @@ vec3 compositeAt(vec2 uv) {
       bg = mix(bg, litFg, fa);
     }
   }
-  if (uHasHud > 0.5) { vec4 hh = texture(uHud, hudUv(uv)); bg = mix(bg, pow(max(hh.rgb, 0.0), vec3(2.2)), clamp(hh.a, 0.0, 1.0)); }
   return bg;
 }
 void main() {
@@ -243,30 +237,28 @@ void main() {
       col = mix(col, litFg, fa);
     }
   }
-  if (uHasHud > 0.5) {
-    vec4 h = texture(uHud, hudUv(uv));
-    col = mix(col, pow(max(h.rgb, 0.0), vec3(2.2)), clamp(h.a, 0.0, 1.0));
-    vec3 hg = vec3(0.0);
-    for (int i = 0; i < 8; i++) { float ha = float(i) * 0.785398; vec4 hb = texture(uHud, hudUv(uv) + vec2(cos(ha), sin(ha)) * 0.004); hg += pow(max(hb.rgb, 0.0), vec3(2.2)) * hb.a; }
-    col += hg / 8.0 * 0.55;
-  }
-  // Post-composite optical FX: zoom/spin blur and RGB split now sample compositeAt()
-  // (background + mid + bloom + FG + HUD), so camera impacts unify character and background.
-  if (uZoomBlurStrength > 0.0 || uSpinBlurAngle != 0.0) {
+  // Focus falloff (Stage 17.2): face-safe centre stays razor sharp; zoom/spin blur and
+  // RGB split only act toward the edges of frame via a radial mask.
+  float edgeMask = smoothstep(0.18, 0.75, length(uv - 0.5));
+  float zoomAmt = uZoomBlurStrength * edgeMask;
+  float spinAmt = uSpinBlurAngle * edgeMask;
+  if (zoomAmt > 0.0 || spinAmt != 0.0) {
     vec3 zb = vec3(0.0);
     for (int i = 0; i < 8; i++) {
       float f = float(i) / 7.0;
-      float k = 1.0 - f * uZoomBlurStrength * 0.14;
-      float a = radians(uSpinBlurAngle) * f;
+      float k = 1.0 - f * zoomAmt * 0.14;
+      float a = radians(spinAmt) * f;
       vec2 q = uv - 0.5; q = mat2(cos(a), -sin(a), sin(a), cos(a)) * q * k;
       zb += compositeAt(q + 0.5);
     }
-    col = mix(col, zb / 8.0, clamp(max(uZoomBlurStrength * 0.6, abs(uSpinBlurAngle) / 30.0), 0.0, 1.0));
+    col = mix(col, zb / 8.0, clamp(max(zoomAmt * 0.6, abs(spinAmt) / 30.0), 0.0, 1.0));
   }
   if (uRgbSplitDir != 0.0) {
-    float ang = radians(uRgbSplitDir * 45.0); vec2 sd = vec2(cos(ang), sin(ang)) * (0.0015 + uGlitchAmount * 0.0045);
-    col.r = mix(col.r, compositeAt(clamp(uv + sd, 0.0, 1.0)).r, 0.55);
-    col.b = mix(col.b, compositeAt(clamp(uv - sd, 0.0, 1.0)).b, 0.55);
+    float ang = radians(uRgbSplitDir * 45.0);
+    vec2 sd = vec2(cos(ang), sin(ang)) * (0.0015 + uGlitchAmount * 0.0045) * edgeMask;
+    float splitWeight = 0.55 * edgeMask;
+    col.r = mix(col.r, compositeAt(clamp(uv + sd, 0.0, 1.0)).r, splitWeight);
+    col.b = mix(col.b, compositeAt(clamp(uv - sd, 0.0, 1.0)).b, splitWeight);
   }
   // These filters belong AFTER the FG composite: they now sample compositeAt()
   // (bg + fg) rather than uScene, so LUT/sharpen/clarity/flare enhance the
@@ -290,13 +282,13 @@ void main() {
   }
   if (uHalation > 0.0) {
     vec3 hsum = vec3(0.0);
-    for (int i = 0; i < 8; i++) { float ha = float(i) * 0.785398; vec3 hs = compositeAt(uv + vec2(cos(ha), sin(ha)) * 0.009); hsum += vec3(max(dot(hs, vec3(0.2126, 0.7152, 0.0722)) - 0.62, 0.0)); }
-    col += hsum / 8.0 * vec3(1.0, 0.28, 0.10) * uHalation * 1.8;
+    for (int i = 0; i < 8; i++) { float ha = float(i) * 0.785398; vec3 hs = compositeAt(uv + vec2(cos(ha), sin(ha)) * 0.009); hsum += vec3(max(dot(hs, vec3(0.2126, 0.7152, 0.0722)) - 0.92, 0.0)); }
+    col += hsum / 8.0 * vec3(1.0, 0.28, 0.10) * uHalation * 0.72;
   }
   if (uAnamorphicStreak > 0.0) {
     vec3 ssum = vec3(0.0);
-    for (int i = 0; i < 12; i++) { float dx = (float(i) - 5.5) * 0.014; vec3 ss = compositeAt(clamp(uv + vec2(dx, 0.0), 0.0, 1.0)); ssum += vec3(max(dot(ss, vec3(0.2126, 0.7152, 0.0722)) - 0.72, 0.0)); }
-    col += ssum / 12.0 * vec3(0.45, 0.72, 1.0) * uAnamorphicStreak * 2.6;
+    for (int i = 0; i < 12; i++) { float dx = (float(i) - 5.5) * 0.014; vec3 ss = compositeAt(clamp(uv + vec2(dx, 0.0), 0.0, 1.0)); ssum += vec3(max(dot(ss, vec3(0.2126, 0.7152, 0.0722)) - 0.92, 0.0)); }
+    col += ssum / 12.0 * vec3(0.45, 0.72, 1.0) * uAnamorphicStreak * 1.04;
   }
   // Real 16-tap dithered deband: average only neighbours inside the same low-contrast plateau,
   // then add a triangular sub-LSB dither after gamma so yuv420p cannot re-quantise the gradient.
@@ -314,9 +306,11 @@ void main() {
     }
     col = mix(col, acc / cnt, clamp(uDebandStrength, 0.0, 1.0) * 0.75);
   }
-  // The S-curve 3x^2-2x^3 is only valid on [0,1]: HDR base + bloom can exceed 1, which would fold
-  // high values negative (cyan sky turning red). Clamp the HDR composite before grading.
-  col = clamp(col, 0.0, 1.0);
+  // Stage 17.2: soft highlight roll-off instead of a hard clamp. Reinhard compression plus a
+  // soft knee keeps faces/detail in highlight-heavy scenes; the S-curve stays inside [0,1].
+  col = max(col, 0.0);
+  col = col / (1.0 + col * 0.35);
+  col = min(col, vec3(0.8)) + 0.2 * (1.0 - exp(-max(col - 0.8, 0.0) * 2.4));
   col = mix(col, col * col * (3.0 - 2.0 * col), uContrast);
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(luma), col, uSaturation);
@@ -347,6 +341,11 @@ void main() {
     float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     float ign2 = fract(52.9829189 * fract(dot(gl_FragCoord.yx + 17.0, vec2(0.06711056, 0.00583715))));
     finalCol += vec3(ign + ign2 - 1.0) * (0.5 / 255.0) * uDebandStrength;
+  }
+  // Stage 17.2: crisp HUD on top of everything (no zoom blur, RGB split, deband, glow ring).
+  if (uHasHud > 0.5) {
+    vec4 h = texture(uHud, hudUv(uv));
+    finalCol = mix(finalCol, clamp(h.rgb, 0.0, 1.0), clamp(h.a, 0.0, 1.0));
   }
   outColor = vec4(clamp(finalCol, 0.0, 1.0), 1.0);
 }`;
@@ -513,7 +512,7 @@ export class ProCompositor {
       bgParallaxScale = 1, fgScale = 1, fgOffset = [0, 0], rimIntensity = 0, rimTint = [1, 0.92, 0.75],
       sharpenStrength = 0, clarity = 0, halation = 0, anamorphicStreak = 0, glitchAmount = 0, rgbSplitDir = 0, radialBlur = 0,
       zoomBlurStrength = 0, spinBlurAngle = 0, letterboxRatio = 0,
-      debandStrength = 0, depthStrength = 0, parallaxOffset = [0, 0], hudParallaxScale = 1.035 } = options;
+      debandStrength = 0, depthStrength = 0, parallaxOffset = [0, 0], hudParallaxScale = 1.035, hudParallaxOffset = [0, 0] } = options;
     const LUT = { none: 0, tealOrange: 1, bleachBypass: 2, goldenHour: 3, coldSteel: 4, vibrantAnime: 5 };
     const lutIndex = typeof options.colorLutPreset === 'string' ? (LUT[options.colorLutPreset] ?? 0) : Number(options.colorLutPreset ?? 0);
     // Z-depth to defocus: pro-math.depthOfFieldPx(depth, focus, aperture), clamped to blurRadius px.
@@ -593,8 +592,8 @@ export class ProCompositor {
     if (this.tex[4]) this.bind(6, this.tex[4], f.uDepth); if (this.tex[5]) this.bind(7, this.tex[5], f.uHud);
     gl.uniform1f(f.uHasDepth, this.hasDepth && this.tex[4] ? 1 : 0); gl.uniform1f(f.uDepthStrength, this.hasDepth ? depthStrength : 0);
     gl.uniform2f(f.uParallaxOffset, parallaxOffset[0], parallaxOffset[1]); gl.uniform1f(f.uDofFocusDistance, dofFocusDistance);
-    gl.uniform1f(f.uHasHud, this.hasHud && this.tex[5] ? 1 : 0); gl.uniform1f(f.uHudParallaxScale, hudParallaxScale);
-    gl.uniform1f(f.uHudZoom, zoom); gl.uniform1f(f.uHudRotate, rotate); gl.uniform2f(f.uHudShake, shakeX * 0.25, shakeY * 0.25);
+    gl.uniform1f(f.uHasHud, this.hasHud && this.tex[5] ? 1 : 0); gl.uniform2f(f.uHudShake, shakeX * 0.35, shakeY * 0.35);
+    gl.uniform2f(f.uHudParallaxOffset, hudParallaxOffset[0], hudParallaxOffset[1]);
     gl.uniform1f(f.uDebandStrength, debandStrength);
     gl.uniform2f(f.uResolution, w, h); gl.uniform1f(f.uBloomIntensity, bloomIntensity);
     gl.uniform1f(f.uHasFg, this.hasForeground && this.tex[2] ? 1 : 0);

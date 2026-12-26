@@ -158,7 +158,7 @@ test('Stage 17 output paths with spaces/Unicode use a whitespace-free alias in t
   const plain = finalMuxTarget('H:/renders/out.mp4');
   assert.equal(plain.alias, null);
   assert.equal(plain.muxOut, path.resolve('H:/renders/out.mp4'));
-  const fancy = finalMuxTarget('H:/renders/Godfall Protocol — финал (V18).mp4');
+  const fancy = finalMuxTarget('H:/renders/Godfall Protocol вЂ” С„РёРЅР°Р» (V18).mp4');
   assert.ok(fancy.alias !== null);
   assert.equal(path.dirname(fancy.muxOut), path.dirname(fancy.out));
   assert.ok(!/[\s"&()^!,;=]/.test(path.basename(fancy.muxOut)));
@@ -203,10 +203,10 @@ test('Stage 19 native-background mode loads original frames (not inpaint), uses 
   const native = buildSceneHtml(base);
   assert.ok(native.includes('const MASK_ONLY = HAS_MATTING && !CUSTOM_BG;'));
   assert.ok(native.includes('const bgs = HAS_MATTING && CUSTOM_BG ?'), 'native mode must not load inpaint clean plates');
-  assert.ok(native.includes("const srcs = (!HAS_MATTING || !CUSTOM_BG) ? await Promise.all(Array.from({ length: N }, (_, i) => load('frames/frame-' + pad(i + 1) + '.' + FRAME_EXT))) : null;"));
+  assert.ok(native.includes("const srcs = (!HAS_MATTING || !CUSTOM_BG) ? await Promise.all(FRAME_INDICES.map(i => load('frames/frame-' + pad(i + 1) + '.' + FRAME_EXT))) : null;"));
   assert.ok(native.includes("const FRAME_EXT = \"jpg\";"));
   assert.ok(native.includes('if (HAS_MATTING) { const b = (CUSTOM_BG || CUSTOM_BG_SEQ) ? (bg0 ?? bgs[0]) : srcs[0];'));
-  assert.ok(native.includes('const b = (CUSTOM_BG || CUSTOM_BG_SEQ) ? (bgFrame ?? bgs[i]) : srcs[i];'), 'original frame is the bg input when customBg is absent');
+  assert.ok(native.includes('const b = (CUSTOM_BG || CUSTOM_BG_SEQ) ? (bgFrame ?? bgs[fi]) : srcs[fi];'), 'original frame is the bg input when customBg is absent');
   assert.ok(native.includes('if (MASK_ONLY) { o.bgParallaxScale = 1; o.fgScale = 1; o.fgOffset = [0, 0]; }'));
   assert.ok(native.includes('maskOnly: MASK_ONLY'));
   const withCustom = buildSceneHtml({ ...base, customBg: 'pro/customBg.jpg' });
@@ -228,8 +228,8 @@ test('Stage 17 scene HTML: sequence customBg/mid, depth and HUD generator are wi
   assert.ok(html.includes('const HUD = '));
   assert.ok(html.includes('function drawHud(t) {'));
   assert.ok(html.includes('EASES.expoOut'));
-  assert.ok(html.includes('comp.setMidGround(midSeq[i % midSeq.length]);'));
-  assert.ok(html.includes('comp.setDepth(depths[i]);'));
+  assert.ok(html.includes('comp.setMidGround(midSeq[fi % midSeq.length]);'));
+  assert.ok(html.includes('comp.setDepth(depths[fi]);'));
   assert.ok(html.includes('comp.setHudOverlay(hudCanvas);'));
   assert.ok(html.includes("load('depth/frame-'"));
   assert.ok(html.includes("load('midFrames/frame-'"));
@@ -242,3 +242,4 @@ test('Stage 17 scene HTML: sequence customBg/mid, depth and HUD generator are wi
   const c = buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--hud', 'hud.json']));
   assert.equal(c.hud, path.resolve('hud.json'));
 });
+

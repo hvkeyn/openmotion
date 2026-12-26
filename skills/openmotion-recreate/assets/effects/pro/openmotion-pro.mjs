@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** openmotion-pro.mjs вЂ” one-command end-to-end ProCompositor pipeline.
+/** openmotion-pro.mjs РІР‚вЂќ one-command end-to-end ProCompositor pipeline.
  * audio analysis -> layer matting (optional) -> preset timeline -> WebGL2 render -> pro-QA -> self-heal -> audio mux.
  * CLI: node openmotion-pro.mjs --video <clip.mp4> [--audio <track>] --out <result.mp4> [--fps 30] [--width 1280]
  *        [--matting auto|none] [--max-heal 3] [--work-dir <dir>] [--model isnet-anime] [--upscale auto|off]
@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeAudio, analyzeAudio, buildAudioTimeline } from './pro-audio.mjs';
-import { auditFrames } from './pro-qa.mjs';
+import { auditFrames, selectPreflightTimes } from './pro-qa.mjs';
 import { healPresetOverrides, renderWithSelfHealing } from './pro-healer.mjs';
 import { preflightAudit } from './pro-preflight.mjs';
 import { resolveTimelineAt, applyStyleToTimeline, PRO_STYLES, PRO_PRESETS, applyDofGate, DOF_MASK_ALPHA_MAX, DOF_MASK_BOUNDARY_MIN } from './pro-presets.mjs';
@@ -186,7 +186,7 @@ export function checkDeps({ python, ffmpeg, ffprobe, rife } = {}) {
   if (py) { const t = spawnSync(py, ['-c', 'import importlib.util as u; print(bool(u.find_spec("rembg")))'], { encoding: 'utf8', windowsHide: true });
     rembgok = (t.stdout || '').trim() === 'True'; rembgdetail = rembgok ? 'rembg installed (first run downloads isnet-anime.onnx)' : 'not installed'; }
   checks.push({ name: 'rembg (isnet-anime)', ok: rembgok, detail: rembgdetail,
-    install: 'python -m pip install "rembg[cpu]" onnxruntime pillow   в†’   then use --model isnet-anime (first call downloads ~176 MB into ~/.u2net)' });
+    install: 'python -m pip install "rembg[cpu]" onnxruntime pillow   РІвЂ вЂ™   then use --model isnet-anime (first call downloads ~176 MB into ~/.u2net)' });
   const rifeDefaults = defaultRifePaths();
   const rifeBin = rife || process.env.RIFE_BIN || rifeDefaults.exe;
   const rifeModel = process.env.RIFE_MODEL || rifeDefaults.model;
@@ -214,27 +214,27 @@ const HUD_SOURCE = [
   'function drawHud(t) {',
   '  if (!HUD || !HUD.enabled) return;',
   '  const c = hctx; c.clearRect(0, 0, W, H); const k = W / 1280;',
-  "  const accent = HUD.theme === 'cyber' ? '#7df9ff' : HUD.theme === 'minimal' ? '#e8e8e8' : '#d8ff3e';",
-  '  c.save(); c.strokeStyle = accent; c.fillStyle = accent; c.lineWidth = Math.max(1, 1.3 * k);',
-  '  const m = 34 * k, l = 38 * k;',
+  "  const accent = HUD.theme === 'cyber' ? '#7DF9FF' : HUD.theme === 'minimal' ? '#E8E8E8' : '#FF4D00';",
+  '  c.save(); c.strokeStyle = \'#F4F6F8\'; c.fillStyle = \'#F4F6F8\'; c.shadowColor = \'rgba(0,0,0,0.65)\'; c.shadowBlur = 3 * k; c.shadowOffsetY = 1 * k; c.lineWidth = Math.max(1, 1.3 * k);',
+  '  const m = 48 * k, l = 38 * k;',
   '  for (const [x, y, dx, dy] of [[m, m, 1, 1], [W - m, m, -1, 1], [m, H - m, 1, -1], [W - m, H - m, -1, -1]]) { c.beginPath(); c.moveTo(x + dx * l, y); c.lineTo(x, y); c.lineTo(x, y + dy * l); c.stroke(); }',
-  '  if (HUD.showCrosshair !== false) { const cx = W / 2, cy = H / 2; c.beginPath(); c.arc(cx, cy, 13 * k, 0, Math.PI * 2); c.stroke(); c.beginPath(); c.moveTo(cx - 22 * k, cy); c.lineTo(cx + 22 * k, cy); c.moveTo(cx, cy - 22 * k); c.lineTo(cx, cy + 22 * k); c.stroke(); }',
+  '  if (HUD.showCrosshair !== false) { c.strokeStyle = accent; const cx = W / 2, cy = H / 2; c.beginPath(); c.arc(cx, cy, 13 * k, 0, Math.PI * 2); c.stroke(); c.beginPath(); c.moveTo(cx - 22 * k, cy); c.lineTo(cx + 22 * k, cy); c.moveTo(cx, cy - 22 * k); c.lineTo(cx, cy + 22 * k); c.stroke(); }',
   '  const ff = Math.floor(t * FPS + 1e-6), sInt = Math.floor(ff / FPS), mm = String(Math.floor(sInt / 60)).padStart(2, \'0\'), ss = String(sInt % 60).padStart(2, \'0\'), cs = String(ff % FPS).padStart(2, \'0\');',
   "  c.font = '700 ' + Math.round(15 * k) + 'px monospace'; c.textAlign = 'left'; c.fillText('REC // ' + mm + ':' + ss + '.' + cs, m + 12 * k, m + 20 * k);",
   "  c.textAlign = 'right'; c.fillText('OM // SEQUENCE ' + String(ff + 1).padStart(4, '0'), W - m - 12 * k, m + 20 * k); c.textAlign = 'left';",
   "  c.globalAlpha = 0.7; c.font = '600 ' + Math.round(11 * k) + 'px monospace'; c.fillText('UHD 1280x720 / 30 FPS / ' + (HUD.theme || 'endfield').toUpperCase(), m + 12 * k, H - m - 12 * k);",
   '  const onsets = (AUDIO && AUDIO.onsets) || {}; let bx = W - m - 96 * k; const by = H - m - 16 * k;',
-  '  for (const band of [\'low\', \'mid\', \'high\']) { const arr = (onsets[band] || []).filter(o => o.t <= t && t - o.t < 0.25); const last = arr[arr.length - 1]; const live = last ? Math.exp(-(t - last.t) * 14) : 0; c.globalAlpha = 0.9; c.fillRect(bx, by - (10 + 46 * live) * k, 7 * k, (10 + 46 * live) * k); bx += 13 * k; }',
+  '  for (const band of [\'low\', \'mid\', \'high\']) { const arr = (onsets[band] || []).filter(o => o.t <= t && t - o.t < 0.25); const last = arr[arr.length - 1]; const live = last ? Math.exp(-(t - last.t) * 14) : 0; c.globalAlpha = 0.9; c.fillStyle = accent; c.fillRect(bx, by - (10 + 46 * live) * k, 7 * k, (10 + 46 * live) * k); bx += 13 * k; }',
   '  const secs = (AUDIO && AUDIO.sections) || []; let ann = null; for (const sec of secs) if ((sec.type === \'drop\' || sec.type === \'buildup\') && t >= sec.start && t < sec.start + 1.4) { ann = sec; break; }',
   '  if (ann) { const q = Math.min(1, (t - ann.start) / 0.42), e = EASES.expoOut(q); const fade = ann.type === \'drop\' ? Math.max(0, 1 - (t - ann.start - 0.95) / 0.45) : Math.max(0, 1 - (t - ann.start - 0.85) / 0.5); c.globalAlpha = Math.min(1, q * 3) * Math.min(1, fade); const big = ann.type === \'drop\'; const px = m + 16 * k + (1 - e) * 90 * k; c.font = (big ? \'900 \' : \'700 \') + Math.round((big ? 38 : 24) * k) + \'px sans-serif\'; c.fillText(String(HUD.title || \'OPENMOTION\').toUpperCase(), px, big ? H * 0.19 : H * 0.14); c.globalAlpha *= 0.85; c.font = \'600 \' + Math.round(14 * k) + \'px monospace\'; c.fillText(String(HUD.subtitle || \'\'), px, (big ? H * 0.19 : H * 0.14) + 22 * k); c.globalAlpha = 1; }',
   '  c.restore();',
   '}',
 ];
 
-export function buildSceneHtml({ timeline, overrides, fps, frames, width, height, duration, hasMatting, customBg = null, midTexture = null, rimIntensity = null, maskConfidence = null, noLetterbox = false, flowFrames = [], frameExt = 'jpg', hasDepth = false, customBgSeq = false, midSeq = false, hud = null, audioData = null }) {
+export function buildSceneHtml({ timeline, overrides, fps, frames, width, height, duration, hasMatting, customBg = null, midTexture = null, rimIntensity = null, maskConfidence = null, noLetterbox = false, flowFrames = [], frameExt = 'jpg', hasDepth = false, customBgSeq = false, midSeq = false, hud = null, audioData = null, preflightFrameIndices = null }) {
   const L = [];
   // Strong beats are read from the pre-style entry metadata (applyStyleToTimeline
-  // keeps originalPreset/peak/intensity). Weak 0.39–0.47 hits stay completely still.
+  // keeps originalPreset/peak/intensity). Weak 0.39вЂ“0.47 hits stay completely still.
   const beatMap = new Map();
   for (const e of timeline ?? []) {
     const original = e.originalPreset ?? e.preset, peak = Number(e.peak), intensity = Number(e.intensity ?? 0);
@@ -270,17 +270,21 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     'const MID_SEQ = ' + (midSeq ? 'true' : 'false') + ';',
     'const HUD = ' + JSON.stringify(hud || { enabled: false }) + ';',
     'const AUDIO = ' + JSON.stringify(audioData || {}) + ';',
+    'const PREFLIGHT = ' + (preflightFrameIndices ? 'true' : 'false') + ';',
+    'const PRELOAD_INDICES = ' + JSON.stringify(preflightFrameIndices ?? null) + ';',
     "const canvas = document.getElementById('gl');",
     'const load = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });',
     "const pad = i => String(i).padStart(4, '0');",
-    'const fgs = HAS_MATTING ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'fg/frame-\' + pad(i + 1) + \'.png\'))) : null;',
-    'const bgs = HAS_MATTING && CUSTOM_BG ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'bg/frame-\' + pad(i + 1) + \'.jpg\'))) : null;',
-    'const srcs = (!HAS_MATTING || !CUSTOM_BG) ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'frames/frame-\' + pad(i + 1) + \'.\' + FRAME_EXT))) : null;',
+    'const FRAME_INDICES = PREFLIGHT ? PRELOAD_INDICES : Array.from({ length: N }, (_, i) => i);',
+    'const PICK = Array.from({ length: N }, (_, i) => FRAME_INDICES.indexOf(i));',
+    'const fgs = HAS_MATTING ? await Promise.all(FRAME_INDICES.map(i => load(\'fg/frame-\' + pad(i + 1) + \'.png\'))) : null;',
+    'const bgs = HAS_MATTING && CUSTOM_BG ? await Promise.all(FRAME_INDICES.map(i => load(\'bg/frame-\' + pad(i + 1) + \'.jpg\'))) : null;',
+    'const srcs = (!HAS_MATTING || !CUSTOM_BG) ? await Promise.all(FRAME_INDICES.map(i => load(\'frames/frame-\' + pad(i + 1) + \'.\' + FRAME_EXT))) : null;',
     'const customBgImg = CUSTOM_BG ? await load(CUSTOM_BG) : null;',
-    'const customBgSeq = CUSTOM_BG_SEQ ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'customBgFrames/frame-\' + pad(i + 1) + \'.png\'))) : null;',
+    'const customBgSeq = CUSTOM_BG_SEQ ? await Promise.all(FRAME_INDICES.map(i => load(\'customBgFrames/frame-\' + pad(i + 1) + \'.png\'))) : null;',
     'const midImg = MID_TEX ? await load(MID_TEX) : null;',
-    'const midSeq = MID_SEQ ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'midFrames/frame-\' + pad(i + 1) + \'.png\'))) : null;',
-    'const depths = HAS_DEPTH ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'depth/frame-\' + pad(i + 1) + \'.png\'))) : null;',
+    'const midSeq = MID_SEQ ? await Promise.all(FRAME_INDICES.map(i => load(\'midFrames/frame-\' + pad(i + 1) + \'.png\'))) : null;',
+    'const depths = HAS_DEPTH ? await Promise.all(FRAME_INDICES.map(i => load(\'depth/frame-\' + pad(i + 1) + \'.png\'))) : null;',
     'const bg0 = customBgSeq ? customBgSeq[0] : customBgImg;',
     'const hudCanvas = document.createElement(\'canvas\'); hudCanvas.width = W; hudCanvas.height = H; const hctx = hudCanvas.getContext(\'2d\');',
     ...HUD_SOURCE,
@@ -289,11 +293,12 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     'if (HAS_MATTING) { const b = (CUSTOM_BG || CUSTOM_BG_SEQ) ? (bg0 ?? bgs[0]) : srcs[0]; comp.setTexture(0, b); comp.setTexture(1, b); comp.setForeground(fgs[0]); } else { comp.setTexture(0, bg0 ?? srcs[0]); comp.setTexture(1, bg0 ?? srcs[0]); }',
     'function renderAt(t) {',
     '  const i = Math.min(N - 1, Math.floor(t * FPS + 1e-6));',
+    '  const fi = PICK[i] >= 0 ? PICK[i] : 0;',
     '  const flow = (!HAS_MATTING && !CUSTOM_BG) ? FLOW.get(i) : null;',
-    '  const bgFrame = customBgSeq ? customBgSeq[i % customBgSeq.length] : customBgImg;',
-    '  if (midSeq) comp.setMidGround(midSeq[i % midSeq.length]);',
-    '  if (depths) comp.setDepth(depths[i]);',
-    '  if (HAS_MATTING) { const b = (CUSTOM_BG || CUSTOM_BG_SEQ) ? (bgFrame ?? bgs[i]) : srcs[i]; comp.setTexture(0, b); comp.setTexture(1, b); comp.setForeground(fgs[i]); } else if (flow) { comp.setTexture(0, srcs[flow.a]); comp.setTexture(1, srcs[flow.b]); } else { comp.setTexture(0, bgFrame ?? srcs[i]); comp.setTexture(1, bgFrame ?? srcs[i]); }',
+    '  const bgFrame = customBgSeq ? customBgSeq[fi % customBgSeq.length] : customBgImg;',
+    '  if (midSeq) comp.setMidGround(midSeq[fi % midSeq.length]);',
+    '  if (depths) comp.setDepth(depths[fi]);',
+    '  if (HAS_MATTING) { const b = (CUSTOM_BG || CUSTOM_BG_SEQ) ? (bgFrame ?? bgs[fi]) : srcs[fi]; comp.setTexture(0, b); comp.setTexture(1, b); comp.setForeground(fgs[fi]); } else if (flow) { comp.setTexture(0, srcs[flow.a]); comp.setTexture(1, srcs[flow.b]); } else { comp.setTexture(0, bgFrame ?? srcs[fi]); comp.setTexture(1, bgFrame ?? srcs[fi]); }',
     '  const seg = resolveTimelineAt(TIMELINE, t, { preset: (TIMELINE[TIMELINE.length - 1]?.preset ?? \'parallax25D\'), start: 0, end: 1e9, peak: 0, intensity: 0.5, triggerBand: \'none\' });',
     '  const preset = PRO_PRESETS[seg.preset] ? seg.preset : \'parallax25D\';',
     '  const p = clamp01((t - seg.start) / Math.max(0.05, seg.end - seg.start));',
@@ -438,7 +443,7 @@ export async function runPipeline(config) {
     videoForLayers = path.join(rifeDir, 'retimed.mp4');
   }
   timings.rifeMs = rifeStarted ? Date.now() - rifeStarted : 0;
-  // Matting cache depends ONLY on source pixels/geometry — NOT on preset/style/customBg/midTexture/rim.
+  // Matting cache depends ONLY on source pixels/geometry вЂ” NOT on preset/style/customBg/midTexture/rim.
   const mattingSig = mattingCacheSignature(videoForLayers, { fps, width, matting, model: config.model || 'auto' });
   const frameExt = config.losslessFrames ? 'png' : 'jpg';
   const baseSig = sha([fileSig(videoForLayers), fps, width, matting, config.model || 'auto', config.velocity || 'off', config.style || 'default', fileSig(config.customBg || ''), fileSig(config.midTexture || ''), config.rim ?? '', config.preset ?? '', frameExt].join('|'));
@@ -519,11 +524,13 @@ export async function runPipeline(config) {
   const hasDepth = Boolean(layers && layers.depthModel && layers.frames?.[0]?.depth);
   const history = [];
   const authoredOverrides = config.timeline && timelineData.overrides && typeof timelineData.overrides === 'object' ? timelineData.overrides : {};
+  const pfTimes = config.preflight !== false ? selectPreflightTimes(timeline, duration, { max: 12 }) : [];
+  const pfIndices = [...new Set(pfTimes.map(t => Math.min(frames - 1, Math.floor(t * fps + 1e-6))))].sort((a, b) => a - b);
   let healOverrides = authoredOverrides, preflight = null, preflightMs = 0;
   if (config.preflight !== false) {
     try {
       for (let attempt = 1; attempt <= 2; attempt++) {
-        writeFileSync(path.join(siteDir, 'preflight.html'), buildSceneHtml({ timeline, overrides: healOverrides, fps, frames, width: 640, height: 360, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox), flowFrames: timelineData.flowFrames?.frames ?? [], frameExt, hasDepth, customBgSeq: customAsset.seq, midSeq: midAsset.seq, hud: hudConfig, audioData }));
+        writeFileSync(path.join(siteDir, 'preflight.html'), buildSceneHtml({ timeline, overrides: healOverrides, fps, frames, width: 640, height: 360, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox), flowFrames: [], frameExt, hasDepth, customBgSeq: customAsset.seq, midSeq: midAsset.seq, hud: hudConfig, audioData, preflightFrameIndices: pfIndices }));
         const pfClock = Date.now();
         const pfReport = await preflightAudit({ siteDir, workDir, timeline, fps, frames, hasMatting: matting === 'auto', fgDir: matting === 'auto' ? path.join(workDir, 'matting', 'fg') : null, python });
         preflightMs += Date.now() - pfClock;
@@ -615,3 +622,4 @@ async function main() {
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
   main().catch(error => { console.error('OPENMOTION_PRO_ERROR: ' + error.message); process.exitCode = 1; });
 }
+

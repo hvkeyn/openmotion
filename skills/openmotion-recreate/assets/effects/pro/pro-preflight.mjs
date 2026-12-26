@@ -1,4 +1,4 @@
-/** pro-preflight.mjs — Fast Pre-Flight Audit (Stage 17).
+/** pro-preflight.mjs вЂ” Fast Pre-Flight Audit (Stage 17).
  * Renders ~12 beat-peak / preset-boundary frames in headless Chrome at 640x360 via
  * the same generated scene HTML + ProCompositor, WITHOUT HyperFrames/MP4 encoding.
  * pro-healer consumes the returned QA report to pick overrides before one final high render. */
@@ -91,3 +91,5 @@ export async function preflightAudit(options) {
     await new Promise(resolve => server.close(resolve));
   }
 }
+
+
