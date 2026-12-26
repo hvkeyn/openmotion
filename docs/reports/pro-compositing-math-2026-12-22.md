@@ -852,3 +852,9 @@ V20 result (`cleanAnimeEdit`, `--no-letterbox`, fresh isnet matting after RIFE, 
 - Removed14 washed-out source6710–6723 frames from goddess lead-in. New source6724–6782 (59f) begins immediately Earth+dark planet; last clean6782 held/pushed for14f (scale1.003→1.05 about943,700) so smile/contact ending is longer. Total stays235f (62+35+65+73).
 - Loop: HyperFrames overlay got loop-landing PNG (first frame) with GSAP opacity0→1 from9.55s duration.19s; final5 frames crossfade into opening, last≈first (mean abs diff falls60.5→44.1→19.3→4.1→1.4). Existing flare remains before landing.
 - V36 Pro QA16/16 PASS ACCEPTED. Final1920x1080,24fps,235frames,9.791667s,26,237,426 bytes,SHA-256 `7c97c50ed21f5943f476a8c9d0bf3798d568d8c416bd46fe67574097a7558625`,decode0,235unique. Metrics luma95.0,sat111.6,Lap median123.9/mean430.2. No repo code change this stage.
+
+## Stage 35: V36 full 10.000 s soundtrack master
+
+- Built standalone complete 10s track from the reference theme excerpt already used by the picture, extended with the continuation to exactly480000 samples. Layered original key-aware sound design: intro G#1/D#2 sub bloom; impact+riser at2.575; deep sub/taiko/braam at4.025; air swell and G# minor add9 pad/shimmer at6.52–6.62; reverse-air + D#6→G#6 bells at9.575; automated fade completes at10.000. Deterministic seeds, no extra samples.
+- Master WAV PCM24/48k stereo integrated -14.00 LUFS, true peak -5.73 dBTP; MP3 320 CBR, 10.000s; companion MP4 has video bitstream copy (identical SHA-256) + AAC256k 10.000s audio, container10.000s (video track9.791667s held0.208s). Original V36 remains.
+- SHA256: wav1c3b98af974396f9f0d617fa094603c7514049413ae5f287543f95833dc4a081; mp3dcb2bcc2a657e02311c85837b71ebad001c9b8ae799967a65581c59d4bf010e3; full-track MP4 608250834b5c82aa6a7dcb311be4e58c4464e05b7321427ee9a81b2c7686499e. No repo code changes.
