@@ -193,3 +193,19 @@ async function main() {
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))) {
   main().catch(error => { console.error('PRO_QA_ERROR: ' + (error?.message ?? error)); process.exitCode = 1; });
 }
+
+/** Select up to `max` representative times for the Fast Pre-Flight Audit:
+ * priority = strong beat peaks, preset boundaries, then section midpoints. */
+export function selectPreflightTimes(timeline = [], duration = 0, { max = 12 } = {}) {
+  const picked = []; const add = t => {
+    const x = Math.max(0, Math.min(duration - 0.02, Number(t)));
+    if (!Number.isFinite(x)) return; if (picked.some(p => Math.abs(p - x) < 0.08)) return; picked.push(Number(x.toFixed(3)));
+  };
+  const entries = Array.isArray(timeline) ? timeline : [];
+  for (const e of entries) if (Number.isFinite(e.peak)) add(e.peak);
+  for (const e of entries) add(e.start + 0.04);
+  for (const e of entries) add((e.start + e.end) / 2);
+  if (!picked.length) add(duration / 2);
+  while (picked.length > max) picked.pop();
+  return picked.sort((a, b) => a - b);
+}

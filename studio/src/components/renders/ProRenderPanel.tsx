@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Button } from "open-design-ui/button";
 
-export type ProRenderStyle = "default" | "cyberpunk" | "vhs" | "romantic";
+export type ProRenderStyle = "default" | "cyberpunk" | "vhs" | "romantic" | "epic" | "action" | "glitch" | "remaster";
 export type ProRenderMatting = "auto" | "none";
 export type ProRenderVelocity = "auto" | "off";
 
@@ -24,7 +24,7 @@ function readConfig(): ProRenderConfig {
     if (!parsed) return DEFAULT_CONFIG;
     return {
       enabled: Boolean(parsed.enabled),
-      style: ["default", "cyberpunk", "vhs", "romantic"].includes(String(parsed.style)) ? (parsed.style as ProRenderStyle) : "default",
+      style: ["default", "cyberpunk", "vhs", "romantic", "epic", "action", "glitch", "remaster"].includes(String(parsed.style)) ? (parsed.style as ProRenderStyle) : "default",
       matting: parsed.matting === "none" ? "none" : "auto",
       maxHeal: Math.max(1, Math.min(5, Number(parsed.maxHeal) || 3)),
       velocity: parsed.velocity === "auto" ? "auto" : "off",
@@ -165,6 +165,10 @@ export function ProRenderPanel() {
             <option value="cyberpunk">cyberpunk</option>
             <option value="vhs">vhs</option>
             <option value="romantic">romantic</option>
+            <option value="epic">epic</option>
+            <option value="action">action</option>
+            <option value="glitch">glitch</option>
+            <option value="remaster">remaster</option>
           </select>
         </label>
         <label className="flex items-center gap-1">Matting

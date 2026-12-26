@@ -107,8 +107,17 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
       const comp4 = new ProCompositor(canvas); comp4.setTexture(0, greyBg); comp4.setTexture(1, greyBg); comp4.setForeground(hazeMask);
       comp4.render({ ...base, maskOnly: true }); rd = readPixels(); const maskOnlyHazePlain = rd(70, 45);
       comp4.render({ ...base, maskOnly: true, wrapIntensity: 1, rimIntensity: 1, wrapSize: 0.024 }); rd = readPixels(); const maskOnlyHazeGuarded = rd(70, 45);
+      // Stage 17 Quadra: deband renders, depth map + HUD overlay are active; HUD covers FG at alpha=1.
+      const comp5 = new ProCompositor(canvas); comp5.setTexture(0, bg); comp5.setTexture(1, bg); comp5.setForeground(fg);
+      comp5.render({ ...base, debandStrength: 0.45 }); const debandLast = comp5.lastFrame;
+      const depthMap = document.createElement('canvas'); depthMap.width = W; depthMap.height = H; const dg = depthMap.getContext('2d')!;
+      const grad = dg.createLinearGradient(0, 0, W, 0); grad.addColorStop(0, 'rgb(0,0,0)'); grad.addColorStop(1, 'rgb(255,255,255)'); dg.fillStyle = grad; dg.fillRect(0, 0, W, H);
+      comp5.setDepth(depthMap); comp5.render({ ...base, depthStrength: 0.25, parallaxOffset: [0.1, 0] }); const depthLast = comp5.lastFrame;
+      const hud = document.createElement('canvas'); hud.width = W; hud.height = H; const hg = hud.getContext('2d')!;
+      hg.clearRect(0, 0, W, H); hg.fillStyle = 'rgb(0,255,0)'; hg.fillRect(0, 0, 30, 30);
+      comp5.setHudOverlay(hud); comp5.render({ ...base }); rd = readPixels(); const hudTopLeft = rd(10, 10); const hudCenter = rd(80, 50); const hudLast = comp5.lastFrame;
       return { plain, wrapped, withMid, patternPlain, patternSharp, patternLut, flareBase, flareHalation, flareStreak, zoomCap, motionCap, motionFg,
-        maskOnlyLast, maskOnlyInterior, maskOnlyHazePlain, maskOnlyHazeGuarded };
+        maskOnlyLast, maskOnlyInterior, maskOnlyHazePlain, maskOnlyHazeGuarded, debandLast, depthLast, hudLast, hudTopLeft, hudCenter };
     });
 
     // 1) Orientation: the DOM top-left quadrant of the source must stay top-left after the WebGL pass.
@@ -152,6 +161,13 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
     assert.equal(result.maskOnlyLast, true);
     assert.ok(result.maskOnlyInterior[0] < 20, 'maskOnly must keep original background inside the mask, not replace it with the FG texture: ' + result.maskOnlyInterior);
     assert.ok(near(result.maskOnlyHazePlain, result.maskOnlyHazeGuarded, 2), 'uncertain semi-alpha must not emit grey rim/wrap in native mode: ' + result.maskOnlyHazePlain + ' vs ' + result.maskOnlyHazeGuarded);
+    // 10) Stage 17 Quadra: deband enabled, depth and HUD textures active; HUD sits above FG.
+    assert.equal(result.debandLast.debandStrength, 0.45);
+    assert.equal(result.debandLast.depth, false);
+    assert.equal(result.depthLast.depth, true);
+    assert.equal(result.hudLast.hud, true);
+    assert.ok(result.hudTopLeft[1] > 190 && result.hudTopLeft[0] < 90, 'HUD alpha=1 must cover the top-left background: ' + result.hudTopLeft);
+    assert.ok(isYellow(result.hudCenter), 'HUD transparent centre must leave the yellow FG untouched: ' + result.hudCenter);
   } finally {
     if (browser) await browser.close();
     await new Promise<void>(resolve => server.close(() => resolve()));

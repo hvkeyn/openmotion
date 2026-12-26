@@ -91,9 +91,10 @@ export function buildMontagePlan(audioTimeline, shots = [], options = {}) {
     clips.push(clip);
   }
   const presetCounts = clips.reduce((m, c) => ((m[c.preset] = (m[c.preset] ?? 0) + 1), m), {});
+  const hud = { enabled: false, theme: 'endfield', title: '', subtitle: '', showBeatMeter: true, showCrosshair: true, ...(options.hud ?? {}) };
   return { schema: MONTAGE_SCHEMA, fps, duration, resolution: options.resolution ?? null, audioTimeline: options.audioTimelineRef ?? null,
     clips, timeline: clips.map(c => ({ preset: c.preset, start: c.timelineStart, end: c.timelineEnd, peak: c.timelineStart, intensity: c.intensity, triggerBand: c.triggerBand })),
-    presetCounts, notes: ['declarative plan: each clip owns source range, preset, speed, background and shader effects'] };
+    presetCounts, hud, notes: ['declarative plan: each clip owns source range, preset, speed, background and shader effects'] };
 }
 
 /** Patch timeline [from,to) in place (returns a new plan) and report only the affected clips for a segment-only re-render. */
@@ -108,8 +109,10 @@ export function patchSegment(plan, patch) {
     if (patch.effects) clip.effects = { ...(clip.effects ?? {}), ...patch.effects };
     if (patch.speed) clip.speed = { ...(clip.speed ?? {}), ...patch.speed };
     if (patch.intensity !== undefined) clip.intensity = patch.intensity;
+    if (patch.effects?.hud) next.hud = { ...(next.hud ?? {}), ...patch.effects.hud };
     changed.push(clip.id);
   }
+  if (patch.hud) next.hud = { ...(next.hud ?? {}), ...patch.hud };
   next.revision = (plan.revision ?? 1) + 1;
   next.timeline = next.clips.map(c => ({ preset: c.preset, start: c.timelineStart, end: c.timelineEnd, peak: c.timelineStart, intensity: c.intensity, triggerBand: c.triggerBand }));
   const changedRange = changed.length ? { start: Math.min(...next.clips.filter(c => changed.includes(c.id)).map(c => c.timelineStart)), end: Math.max(...next.clips.filter(c => changed.includes(c.id)).map(c => c.timelineEnd)) } : null;
@@ -169,7 +172,8 @@ export async function resolveMediaInput(item, workDir, options = {}) {
 /** Deterministic cache key for a rendered segment (clip fields that affect pixels). */
 export function segmentSignature(clip, extra = {}) {
   return createHash('sha1').update(JSON.stringify({ source: clip.source, a: clip.sourceStart, b: clip.sourceEnd, preset: clip.preset, speed: clip.speed,
-    background: clip.background, effects: clip.effects, intensity: clip.intensity, w: extra.width, fps: extra.fps, matting: extra.matting, style: extra.style })).digest('hex').slice(0, 12);
+    background: clip.background, effects: clip.effects, intensity: clip.intensity, w: extra.width, fps: extra.fps, matting: extra.matting, style: extra.style,
+    cacheVersion: 2, hud: extra.hud ?? null })).digest('hex').slice(0, 12);
 }
 export function segmentFile(workDir, clip, signature) { return path.join(workDir, 'segments', `clip-${clip.id}-${signature}.mp4`); }
 
@@ -187,13 +191,13 @@ export async function renderMontagePlan(plan, { workDir, width = 1280, height = 
   const segments = path.join(workDir, 'segments'); __mkdir(segments, { recursive: true });
   const files = []; const rendered = [], cached = [];
   for (const clip of plan.clips) {
-    const sig = segmentSignature(clip, { width, fps, matting, style }); const file = segmentFile(workDir, clip, sig);
-    if (!force && existsSync(file)) cached.push(clip.id); else { await renderClip(clip, { file, sig, workDir, width, height, fps, matting, style, maxHeal }); rendered.push(clip.id); }
+    const sig = segmentSignature(clip, { width, fps, matting, style, hud: plan.hud ?? null }); const file = segmentFile(workDir, clip, sig);
+    if (!force && existsSync(file)) cached.push(clip.id); else { await renderClip(clip, { file, sig, workDir, width, height, fps, matting, style, maxHeal, hud: plan.hud ?? null }); rendered.push(clip.id); }
     files.push(file);
   }
   const outFile = path.join(workDir, 'prototype.mp4'), listFile = path.join(workDir, 'concat-list.txt');
   if (typeof concat === 'function') await concat(files, outFile, audio); else { const a = spawnSync(ffmpeg, buildConcatArgs(files, listFile, outFile, audio, { fps, width, height }), { encoding: 'utf8' }); if (a.status !== 0) throw new Error('concat failed: ' + String(a.stderr).slice(0, 300)); }
-  return { schema: 'openmotion.montage-render.v1', video: outFile, segments: files, renderedClipIds: rendered, cachedClipIds: cached };
+  return { schema: 'openmotion.montage-render.v1', cacheVersion: 2, video: outFile, segments: files, renderedClipIds: rendered, cachedClipIds: cached };
 }
 
 /** Re-render only patched clips, reuse the rest from cache, then concat + mux. */
@@ -218,6 +222,7 @@ export async function defaultRenderClip(clip, opts = {}) {
   if (clip.effects?.rimIntensity !== undefined && clip.effects?.rimIntensity !== null) args.push('--rim', String(clip.effects.rimIntensity));
   if (clip.background?.mode === 'custom' && clip.background.asset) args.push('--custom-bg', clip.background.asset);
   if (clip.effects?.midTexture) args.push('--mid-texture', clip.effects.midTexture);
+  if (opts.hud?.enabled) { const hudFile = path.join(opts.workDir, 'clip-work', clip.id, 'hud.json'); __mkdir(path.dirname(hudFile), { recursive: true }); writeFileSync(hudFile, JSON.stringify(opts.hud, null, 1)); args.push('--hud', hudFile); }
   const r = spawnSync(process.execPath, args, { stdio: 'inherit' });
   if (r.status !== 0) throw new Error('defaultRenderClip failed for ' + clip.id + ' (exit ' + r.status + ')');
   return opts.file;

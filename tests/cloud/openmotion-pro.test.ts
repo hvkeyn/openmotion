@@ -205,13 +205,40 @@ test('Stage 19 native-background mode loads original frames (not inpaint), uses 
   assert.ok(native.includes('const bgs = HAS_MATTING && CUSTOM_BG ?'), 'native mode must not load inpaint clean plates');
   assert.ok(native.includes("const srcs = (!HAS_MATTING || !CUSTOM_BG) ? await Promise.all(Array.from({ length: N }, (_, i) => load('frames/frame-' + pad(i + 1) + '.' + FRAME_EXT))) : null;"));
   assert.ok(native.includes("const FRAME_EXT = \"jpg\";"));
-  assert.ok(native.includes('if (HAS_MATTING) { const b = CUSTOM_BG ? (customBgImg ?? bgs[0]) : srcs[0];'));
-  assert.ok(native.includes('const b = CUSTOM_BG ? (customBgImg ?? bgs[i]) : srcs[i];'), 'original frame is the bg input when customBg is absent');
+  assert.ok(native.includes('if (HAS_MATTING) { const b = (CUSTOM_BG || CUSTOM_BG_SEQ) ? (bg0 ?? bgs[0]) : srcs[0];'));
+  assert.ok(native.includes('const b = (CUSTOM_BG || CUSTOM_BG_SEQ) ? (bgFrame ?? bgs[i]) : srcs[i];'), 'original frame is the bg input when customBg is absent');
   assert.ok(native.includes('if (MASK_ONLY) { o.bgParallaxScale = 1; o.fgScale = 1; o.fgOffset = [0, 0]; }'));
   assert.ok(native.includes('maskOnly: MASK_ONLY'));
   const withCustom = buildSceneHtml({ ...base, customBg: 'pro/customBg.jpg' });
   assert.ok(withCustom.includes('const CUSTOM_BG = "pro/customBg.jpg";'));
   assert.ok(withCustom.includes('const bgs = HAS_MATTING && CUSTOM_BG ?'), 'custom background keeps the real cutout plate path');
-  assert.ok(withCustom.includes('customBgImg ?? bgs[0]'));
+  assert.ok(withCustom.includes('const bg0 = customBgSeq ? customBgSeq[0] : customBgImg;'));
   assert.ok(withCustom.includes('maskOnly: MASK_ONLY'));
+});
+
+test('Stage 17 scene HTML: sequence customBg/mid, depth and HUD generator are wired', () => {
+  const base = { timeline: buildDefaultTimeline(2).timeline, overrides: {}, fps: 30, frames: 60, width: 640, height: 360, duration: 2, hasMatting: true,
+    maskConfidence: getMaskConfidence({ alphaMean: 0.12, boundaryConfidence: 0.25 }) };
+  const html = buildSceneHtml({ ...base, hasDepth: true, customBgSeq: true, midSeq: true,
+    hud: { enabled: true, theme: 'endfield', title: 'ENDFIELD', subtitle: 'PROTOCOL', showBeatMeter: true, showCrosshair: true },
+    audioData: { onsets: { low: [{ t: 0.5, strength: 0.8 }] }, beats: [0.5], sections: [{ type: 'drop', start: 0.6, end: 1.5 }] } });
+  assert.ok(html.includes('const HAS_DEPTH = true;'));
+  assert.ok(html.includes('const CUSTOM_BG_SEQ = true;'));
+  assert.ok(html.includes('const MID_SEQ = true;'));
+  assert.ok(html.includes('const HUD = '));
+  assert.ok(html.includes('function drawHud(t) {'));
+  assert.ok(html.includes('EASES.expoOut'));
+  assert.ok(html.includes('comp.setMidGround(midSeq[i % midSeq.length]);'));
+  assert.ok(html.includes('comp.setDepth(depths[i]);'));
+  assert.ok(html.includes('comp.setHudOverlay(hudCanvas);'));
+  assert.ok(html.includes("load('depth/frame-'"));
+  assert.ok(html.includes("load('midFrames/frame-'"));
+  assert.ok(html.includes('window.__proRenderAt = renderAt;'));
+  assert.ok(html.includes('REC // '));
+  assert.ok(html.includes('showCrosshair') || html.includes('HUD.showCrosshair'));
+  assert.equal(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4']).preflight, true);
+  assert.equal(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--no-preflight']).preflight, false);
+  assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4'])).preflight, true);
+  const c = buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--hud', 'hud.json']));
+  assert.equal(c.hud, path.resolve('hud.json'));
 });

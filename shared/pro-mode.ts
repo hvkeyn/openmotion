@@ -1,6 +1,7 @@
 /** OpenMotion Pro mode: optional render profile carried by scene/export manifests. */
 export const PRO_MODES_SCHEMA = 'openmotion.pro-mode.v1';
-export const PRO_MODE_STYLES = ['default', 'cyberpunk', 'vhs', 'romantic'] as const;
+export const PRO_MODE_STYLES = ['default', 'cyberpunk', 'vhs', 'romantic', 'epic', 'action', 'glitch', 'remaster'] as const;
+export const PRO_STYLE_VALUES = ['default', 'cyberpunk', 'vhs', 'romantic', 'epic', 'action', 'glitch', 'remaster'] as const;
 export const PRO_MODE_MATTING = ['auto', 'none'] as const;
 
 export type ProModeStyle = (typeof PRO_MODE_STYLES)[number];

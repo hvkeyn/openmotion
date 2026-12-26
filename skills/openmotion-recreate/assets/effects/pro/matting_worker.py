@@ -180,6 +180,49 @@ def boundary_confidence(alpha):
     return float(np.clip(np.percentile(grad[band], 90.0), 0.0, 1.0))
 
 
+
+DEPTH_FILE = 'depth_anything_v2_vits_fp16.onnx'
+
+
+def find_depth_model():
+    """Search for the optional Depth Anything V2 ONNX weights; None = scalar DOF fallback."""
+    candidates = [os.environ.get('OPENMOTION_DEPTH_ONNX'),
+                  str(Path(__file__).resolve().parent / 'models' / DEPTH_FILE),
+                  str(Path.home() / '.openmotion' / 'models' / DEPTH_FILE)]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def depth_session(model_path):
+    """Create an ORT session for Depth Anything V2 Small (FP16 weights); returns (session, input, output, provider, error)."""
+    try:
+        _add_nvidia_dll_dirs()
+        import onnxruntime as ort
+        session = ort.InferenceSession(model_path, providers=['CUDAExecutionProvider', 'CPUExecutionProvider'])
+        active = session.get_providers()
+        return session, session.get_inputs()[0], session.get_outputs()[0], (active[0] if active else 'unknown'), None
+    except Exception as error:
+        return None, None, None, None, str(error).splitlines()[0][:200]
+
+
+def depth_map(session, inp, output_name, img):
+    """ImageNet-normalised 518x518 Depth Anything V2 -> uint8 inverse-depth (white = far)."""
+    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    h, w = rgb.shape[:2]
+    x = cv2.resize(rgb, (518, 518), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255.0
+    x = (x - np.array([0.485, 0.456, 0.406], dtype=np.float32)) / np.array([0.229, 0.224, 0.225], dtype=np.float32)
+    x = np.transpose(x, (2, 0, 1))[None].astype(np.float16 if 'float16' in str(inp.type) else np.float32)
+    out = session.run([output_name], {inp.name: x})[0]
+    y = np.squeeze(out).astype(np.float32)
+    lo, hi = float(y.min()), float(y.max())
+    y = (y - lo) / max(1e-6, hi - lo)
+    y = 1.0 - y  # Depth Anything is relative inverse depth (high = near) -> 0 near, 1 far
+    y = cv2.resize(y, (w, h), interpolation=cv2.INTER_LINEAR)
+    return np.clip(y * 255.0, 0, 255).astype(np.uint8)
+
+
 def self_test():
     """Synthetic checks for the CV pipeline (no weights): alpha is non-empty, clean plate has no hole, smoothing reduces jitter."""
     h, w = 96, 96
@@ -208,6 +251,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('--frames'); p.add_argument('--out'); p.add_argument('--model', default='auto')
     p.add_argument('--dilate', type=int, default=10); p.add_argument('--temporal', type=int, default=1)
+    p.add_argument('--depth', type=int, default=1); p.add_argument('--depth-model', default=None)
     p.add_argument('--self-test', action='store_true')
     a = p.parse_args()
     if a.self_test:
@@ -225,6 +269,25 @@ def main():
         infer_ms.append((time.perf_counter() - t_infer) * 1000.0)
         alphas.append(alpha); lumas.append(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0)
     if a.temporal and len(alphas) > 1: alphas = temporal_smooth(alphas, lumas)
+    depths = []; depth_meta = None; depth_provider = None; depth_reason = None
+    depth_path = None
+    if a.depth:
+        depth_path = a.depth_model or find_depth_model()
+        if not depth_path:
+            depth_reason = 'depth model not found; scalar dofBgDepth fallback'
+        else:
+            ds, dinp, dout, depth_provider_ex, depth_reason = depth_session(depth_path)
+            if ds is not None:
+                (out / 'depth').mkdir(parents=True, exist_ok=True)
+                depth_model_started = time.time(); depth_ms = []
+                for file in files:
+                    dimg = cv2.imread(str(file), cv2.IMREAD_COLOR)
+                    t_depth = time.perf_counter()
+                    dmap = depth_map(ds, dinp, dout.name, dimg)
+                    depth_ms.append((time.perf_counter() - t_depth) * 1000.0)
+                    depths.append(dmap)
+                depth_meta = {'depthModel': os.path.basename(depth_path), 'depthProvider': depth_provider_ex, 'depthMsPerFrame': round(float(np.mean(depth_ms)) if depth_ms else 0.0, 1)}
+                depth_provider = depth_provider_ex
     frames = []; hole_scores = []; boundary_scores = []
     for index, file in enumerate(files):
         img = cv2.imread(str(file), cv2.IMREAD_COLOR)
@@ -239,12 +302,17 @@ def main():
         inside = mask > 0
         if inside.any():
             hole_scores.append(float(((np.abs(clean.astype(np.float32) - img.astype(np.float32)).max(axis=2) < 12) & inside).sum()) / int(inside.sum()))
-        frames.append({'index': index + 1, 'source': file.name, 'fg': 'fg/' + stem + '.png', 'bg': 'bg/' + stem + '.jpg'})
+        depth_rel = None
+        if index < len(depths):
+            cv2.imwrite(str(out / 'depth' / (stem + '.png')), depths[index])
+            depth_rel = 'depth/' + stem + '.png'
+        frames.append({'index': index + 1, 'source': file.name, 'fg': 'fg/' + stem + '.png', 'bg': 'bg/' + stem + '.jpg', 'depth': depth_rel})
     result = {'ok': True, 'backend': name, 'provider': STATE.get('provider') or ('opencv' if name == 'grabcut' else None),
               'msPerFrame': round(float(np.mean(infer_ms)) if infer_ms else 0.0, 1), 'fallbackReasons': reasons, 'frames': frames,
               'alphaMean': round(float(np.mean([a.mean() for a in alphas])), 4),
               'boundaryConfidence': round(float(np.mean(boundary_scores)) if boundary_scores else 0.0, 4),
-              'cleanPlateUnchangedShare': round(float(np.mean(hole_scores)) if hole_scores else 0, 4), 'seconds': round(time.time() - started, 2)}
+              'cleanPlateUnchangedShare': round(float(np.mean(hole_scores)) if hole_scores else 0, 4), 'seconds': round(time.time() - started, 2),
+              'depthModel': (depth_meta or {}).get('depthModel'), 'depthProvider': depth_provider, 'depthMsPerFrame': (depth_meta or {}).get('depthMsPerFrame'), 'depthReason': depth_reason, 'depthFrames': [f.get('depth') for f in frames]}
     (out / 'worker-result.json').write_text(json.dumps(result, indent=1))
     print(json.dumps(result))
 

@@ -12,7 +12,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeAudio, analyzeAudio, buildAudioTimeline } from './pro-audio.mjs';
 import { auditFrames } from './pro-qa.mjs';
-import { renderWithSelfHealing } from './pro-healer.mjs';
+import { healPresetOverrides, renderWithSelfHealing } from './pro-healer.mjs';
+import { preflightAudit } from './pro-preflight.mjs';
 import { resolveTimelineAt, applyStyleToTimeline, PRO_STYLES, PRO_PRESETS, applyDofGate, DOF_MASK_ALPHA_MAX, DOF_MASK_BOUNDARY_MIN } from './pro-presets.mjs';
 import { retimeWithRife, rifeCacheSignature, defaultRifePaths, DEFAULT_DEDUP_THRESHOLD, DEFAULT_MAX_FLOW_MAE, RIFE_RAMP_PACING } from './rife-velocity.mjs';
 import { upscaleVideo, upscaleCacheSignature, defaultUpscalerPaths, UPSCALE_MODEL, UPSCALE_SCALE } from './pro-upscale.mjs';
@@ -39,13 +40,14 @@ export function resolveRenderTempDir(workDir, { minFreeGB = 5, tmpdirPath = tmpd
 
 export function parseProArgs(argv) {
   const out = { video: null, audio: null, out: null, fps: 30, width: 1280, matting: 'auto', maxHeal: 3, workDir: null,
-    model: null, python: null, rife: null, style: 'default', velocity: 'off', upscale: 'off', slowmoFactor: 0.3, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, timeline: null, velocityTimeline: null, customBg: null, midTexture: null, rim: null, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false, losslessFrames: false, outCrf: 18 };
+    model: null, python: null, rife: null, style: 'default', velocity: 'off', upscale: 'off', slowmoFactor: 0.3, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, timeline: null, velocityTimeline: null, customBg: null, midTexture: null, rim: null, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false, losslessFrames: false, outCrf: 18, preflight: true };
   const map = { '--video': 'video', '--audio': 'audio', '--out': 'out', '--work-dir': 'workDir', '--model': 'model', '--python': 'python', '--rife': 'rife' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--check-deps') out.checkDeps = true;
     else if (a === '--dry-run') out.dryRun = true;
     else if (a === '--json') out.json = true;
+    else if (a === '--no-preflight') out.preflight = false;
     else if (a === '--no-cache') out.noCache = true;
     else if (a === '--no-dedupe') out.noDedupe = true;
     else if (a === '--no-letterbox') out.noLetterbox = true;
@@ -68,6 +70,7 @@ export function parseProArgs(argv) {
     else if (a === '--custom-bg') out.customBg = argv[++i];
     else if (a === '--mid-texture') out.midTexture = argv[++i];
     else if (a === '--rim') out.rim = Number(argv[++i]);
+    else if (a === '--hud') out.hud = argv[++i];
     else if (map[a]) out[map[a]] = argv[++i];
     else if (a.startsWith('--')) throw new Error('Unknown flag: ' + a);
   }
@@ -97,9 +100,9 @@ export function buildRunConfig(args) {
     velocity: args.velocity || 'off', upscale: args.style === 'remaster' ? 'auto' : (args.upscale ?? 'off'), slowmoFactor: args.slowmoFactor ?? 0.3, maxFlowMae: args.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE,
     start: args.start ?? null, duration: args.duration ?? null, preset: args.preset ?? null,
     timeline: args.timeline ? path.resolve(args.timeline) : null, velocityTimeline: args.velocityTimeline ? path.resolve(args.velocityTimeline) : null,
-    customBg: args.customBg ? path.resolve(args.customBg) : null, midTexture: args.midTexture ? path.resolve(args.midTexture) : null, rim: args.rim ?? null,
+    customBg: args.customBg ? path.resolve(args.customBg) : null, midTexture: args.midTexture ? path.resolve(args.midTexture) : null, rim: args.rim ?? null, hud: args.hud ? path.resolve(args.hud) : null,
     dryRun: Boolean(args.dryRun), noCache: Boolean(args.noCache), noDedupe: Boolean(args.noDedupe), noLetterbox: Boolean(args.noLetterbox),
-    losslessFrames: Boolean(args.losslessFrames), outCrf: args.outCrf ?? 18 };
+    losslessFrames: Boolean(args.losslessFrames), outCrf: args.outCrf ?? 18, preflight: args.preflight !== false };
 }
 
 /** Mask confidence is global for the clip. DOF is only allowed when the
@@ -207,7 +210,28 @@ export function checkDeps({ python, ffmpeg, ffprobe, rife } = {}) {
   return { ready: core, checks };
 }
 
-export function buildSceneHtml({ timeline, overrides, fps, frames, width, height, duration, hasMatting, customBg = null, midTexture = null, rimIntensity = null, maskConfidence = null, noLetterbox = false, flowFrames = [], frameExt = 'jpg' }) {
+const HUD_SOURCE = [
+  'function drawHud(t) {',
+  '  if (!HUD || !HUD.enabled) return;',
+  '  const c = hctx; c.clearRect(0, 0, W, H); const k = W / 1280;',
+  "  const accent = HUD.theme === 'cyber' ? '#7df9ff' : HUD.theme === 'minimal' ? '#e8e8e8' : '#d8ff3e';",
+  '  c.save(); c.strokeStyle = accent; c.fillStyle = accent; c.lineWidth = Math.max(1, 1.3 * k);',
+  '  const m = 34 * k, l = 38 * k;',
+  '  for (const [x, y, dx, dy] of [[m, m, 1, 1], [W - m, m, -1, 1], [m, H - m, 1, -1], [W - m, H - m, -1, -1]]) { c.beginPath(); c.moveTo(x + dx * l, y); c.lineTo(x, y); c.lineTo(x, y + dy * l); c.stroke(); }',
+  '  if (HUD.showCrosshair !== false) { const cx = W / 2, cy = H / 2; c.beginPath(); c.arc(cx, cy, 13 * k, 0, Math.PI * 2); c.stroke(); c.beginPath(); c.moveTo(cx - 22 * k, cy); c.lineTo(cx + 22 * k, cy); c.moveTo(cx, cy - 22 * k); c.lineTo(cx, cy + 22 * k); c.stroke(); }',
+  '  const ff = Math.floor(t * FPS + 1e-6), sInt = Math.floor(ff / FPS), mm = String(Math.floor(sInt / 60)).padStart(2, \'0\'), ss = String(sInt % 60).padStart(2, \'0\'), cs = String(ff % FPS).padStart(2, \'0\');',
+  "  c.font = '700 ' + Math.round(15 * k) + 'px monospace'; c.textAlign = 'left'; c.fillText('REC // ' + mm + ':' + ss + '.' + cs, m + 12 * k, m + 20 * k);",
+  "  c.textAlign = 'right'; c.fillText('OM // SEQUENCE ' + String(ff + 1).padStart(4, '0'), W - m - 12 * k, m + 20 * k); c.textAlign = 'left';",
+  "  c.globalAlpha = 0.7; c.font = '600 ' + Math.round(11 * k) + 'px monospace'; c.fillText('UHD 1280x720 / 30 FPS / ' + (HUD.theme || 'endfield').toUpperCase(), m + 12 * k, H - m - 12 * k);",
+  '  const onsets = (AUDIO && AUDIO.onsets) || {}; let bx = W - m - 96 * k; const by = H - m - 16 * k;',
+  '  for (const band of [\'low\', \'mid\', \'high\']) { const arr = (onsets[band] || []).filter(o => o.t <= t && t - o.t < 0.25); const last = arr[arr.length - 1]; const live = last ? Math.exp(-(t - last.t) * 14) : 0; c.globalAlpha = 0.9; c.fillRect(bx, by - (10 + 46 * live) * k, 7 * k, (10 + 46 * live) * k); bx += 13 * k; }',
+  '  const secs = (AUDIO && AUDIO.sections) || []; let ann = null; for (const sec of secs) if ((sec.type === \'drop\' || sec.type === \'buildup\') && t >= sec.start && t < sec.start + 1.4) { ann = sec; break; }',
+  '  if (ann) { const q = Math.min(1, (t - ann.start) / 0.42), e = EASES.expoOut(q); const fade = ann.type === \'drop\' ? Math.max(0, 1 - (t - ann.start - 0.95) / 0.45) : Math.max(0, 1 - (t - ann.start - 0.85) / 0.5); c.globalAlpha = Math.min(1, q * 3) * Math.min(1, fade); const big = ann.type === \'drop\'; const px = m + 16 * k + (1 - e) * 90 * k; c.font = (big ? \'900 \' : \'700 \') + Math.round((big ? 38 : 24) * k) + \'px sans-serif\'; c.fillText(String(HUD.title || \'OPENMOTION\').toUpperCase(), px, big ? H * 0.19 : H * 0.14); c.globalAlpha *= 0.85; c.font = \'600 \' + Math.round(14 * k) + \'px monospace\'; c.fillText(String(HUD.subtitle || \'\'), px, (big ? H * 0.19 : H * 0.14) + 22 * k); c.globalAlpha = 1; }',
+  '  c.restore();',
+  '}',
+];
+
+export function buildSceneHtml({ timeline, overrides, fps, frames, width, height, duration, hasMatting, customBg = null, midTexture = null, rimIntensity = null, maskConfidence = null, noLetterbox = false, flowFrames = [], frameExt = 'jpg', hasDepth = false, customBgSeq = false, midSeq = false, hud = null, audioData = null }) {
   const L = [];
   // Strong beats are read from the pre-style entry metadata (applyStyleToTimeline
   // keeps originalPreset/peak/intensity). Weak 0.39–0.47 hits stay completely still.
@@ -225,7 +249,7 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     '  <canvas id="gl" width="' + width + '" height="' + height + '"></canvas>', '</div>',
     '<script src="pro/gsap.min.js"></script>', '<script type="module">',
     "import { ProCompositor } from './pro/pro-compositor.mjs';",
-    "import { clamp01 } from './pro/pro-math.mjs';",
+    "import { clamp01, EASES } from './pro/pro-math.mjs';",
     "import { PRO_PRESETS, resolveTimelineAt, applyDofGate } from './pro/pro-presets.mjs';",
     'const TIMELINE = ' + JSON.stringify(timeline) + ';',
     'const OVERRIDES = ' + JSON.stringify(overrides || {}) + ';',
@@ -241,6 +265,11 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     'const MASK_ONLY = HAS_MATTING && !CUSTOM_BG;',
     'const MID_TEX = ' + JSON.stringify(midTexture) + ';',
     'const RIM_INTENSITY = ' + JSON.stringify(rimIntensity) + ';',
+    'const HAS_DEPTH = ' + (hasDepth ? 'true' : 'false') + ';',
+    'const CUSTOM_BG_SEQ = ' + (customBgSeq ? 'true' : 'false') + ';',
+    'const MID_SEQ = ' + (midSeq ? 'true' : 'false') + ';',
+    'const HUD = ' + JSON.stringify(hud || { enabled: false }) + ';',
+    'const AUDIO = ' + JSON.stringify(audioData || {}) + ';',
     "const canvas = document.getElementById('gl');",
     'const load = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });',
     "const pad = i => String(i).padStart(4, '0');",
@@ -248,14 +277,23 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     'const bgs = HAS_MATTING && CUSTOM_BG ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'bg/frame-\' + pad(i + 1) + \'.jpg\'))) : null;',
     'const srcs = (!HAS_MATTING || !CUSTOM_BG) ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'frames/frame-\' + pad(i + 1) + \'.\' + FRAME_EXT))) : null;',
     'const customBgImg = CUSTOM_BG ? await load(CUSTOM_BG) : null;',
+    'const customBgSeq = CUSTOM_BG_SEQ ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'customBgFrames/frame-\' + pad(i + 1) + \'.png\'))) : null;',
     'const midImg = MID_TEX ? await load(MID_TEX) : null;',
+    'const midSeq = MID_SEQ ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'midFrames/frame-\' + pad(i + 1) + \'.png\'))) : null;',
+    'const depths = HAS_DEPTH ? await Promise.all(Array.from({ length: N }, (_, i) => load(\'depth/frame-\' + pad(i + 1) + \'.png\'))) : null;',
+    'const bg0 = customBgSeq ? customBgSeq[0] : customBgImg;',
+    'const hudCanvas = document.createElement(\'canvas\'); hudCanvas.width = W; hudCanvas.height = H; const hctx = hudCanvas.getContext(\'2d\');',
+    ...HUD_SOURCE,
     'const comp = new ProCompositor(canvas);',
     'if (midImg) comp.setMidGround(midImg);',
-    'if (HAS_MATTING) { const b = CUSTOM_BG ? (customBgImg ?? bgs[0]) : srcs[0]; comp.setTexture(0, b); comp.setTexture(1, b); comp.setForeground(fgs[0]); } else { comp.setTexture(0, customBgImg ?? srcs[0]); comp.setTexture(1, customBgImg ?? srcs[0]); }',
+    'if (HAS_MATTING) { const b = (CUSTOM_BG || CUSTOM_BG_SEQ) ? (bg0 ?? bgs[0]) : srcs[0]; comp.setTexture(0, b); comp.setTexture(1, b); comp.setForeground(fgs[0]); } else { comp.setTexture(0, bg0 ?? srcs[0]); comp.setTexture(1, bg0 ?? srcs[0]); }',
     'function renderAt(t) {',
     '  const i = Math.min(N - 1, Math.floor(t * FPS + 1e-6));',
     '  const flow = (!HAS_MATTING && !CUSTOM_BG) ? FLOW.get(i) : null;',
-    '  if (HAS_MATTING) { const b = CUSTOM_BG ? (customBgImg ?? bgs[i]) : srcs[i]; comp.setTexture(0, b); comp.setTexture(1, b); comp.setForeground(fgs[i]); } else if (flow) { comp.setTexture(0, srcs[flow.a]); comp.setTexture(1, srcs[flow.b]); } else { comp.setTexture(0, customBgImg ?? srcs[i]); comp.setTexture(1, customBgImg ?? srcs[i]); }',
+    '  const bgFrame = customBgSeq ? customBgSeq[i % customBgSeq.length] : customBgImg;',
+    '  if (midSeq) comp.setMidGround(midSeq[i % midSeq.length]);',
+    '  if (depths) comp.setDepth(depths[i]);',
+    '  if (HAS_MATTING) { const b = (CUSTOM_BG || CUSTOM_BG_SEQ) ? (bgFrame ?? bgs[i]) : srcs[i]; comp.setTexture(0, b); comp.setTexture(1, b); comp.setForeground(fgs[i]); } else if (flow) { comp.setTexture(0, srcs[flow.a]); comp.setTexture(1, srcs[flow.b]); } else { comp.setTexture(0, bgFrame ?? srcs[i]); comp.setTexture(1, bgFrame ?? srcs[i]); }',
     '  const seg = resolveTimelineAt(TIMELINE, t, { preset: (TIMELINE[TIMELINE.length - 1]?.preset ?? \'parallax25D\'), start: 0, end: 1e9, peak: 0, intensity: 0.5, triggerBand: \'none\' });',
     '  const preset = PRO_PRESETS[seg.preset] ? seg.preset : \'parallax25D\';',
     '  const p = clamp01((t - seg.start) / Math.max(0.05, seg.end - seg.start));',
@@ -271,8 +309,11 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     '  if (MASK_ONLY) { o.bgParallaxScale = 1; o.fgScale = 1; o.fgOffset = [0, 0]; }',
     '  if (flow) { o.zoom = (o.zoom ?? 1) * flow.zoomScale; o.shakeX = (o.shakeX ?? 0) + flow.swipeX; o.shakeY = (o.shakeY ?? 0) + flow.swipeY; o.radialBlur = flow.radialBlur; }',
     '  if (RIM_INTENSITY !== null) o.rimIntensity = RIM_INTENSITY; else if (HAS_MATTING) o.rimIntensity = o.rimIntensity ?? 0.3;',
+    '  if (depths) { if (o.depthStrength === undefined) o.depthStrength = 0.06; if (o.parallaxOffset === undefined) o.parallaxOffset = [-0.02, 0]; }',
+    '  if (HUD && HUD.enabled) { drawHud(t); comp.setHudOverlay(hudCanvas); }',
     '  comp.render({ time: t, ...o, mix: HAS_MATTING ? 0 : (flow ? flow.mix : 1), maskOnly: MASK_ONLY });',
     '}',
+    'window.__proRenderAt = renderAt;',
     'window.__timelines = window.__timelines || {};',
     'const tl = gsap.timeline({ paused: true });',
     'const state = { t: 0 };',
@@ -347,7 +388,8 @@ export async function runPipeline(config) {
   const audioSource = config.audio || (hasAudioInVideo ? video : null);
   const cacheFile = path.join(workDir, 'cache.json');
   let cache = existsSync(cacheFile) ? JSON.parse(readFileSync(cacheFile, 'utf8')) : {};
-  if (config.noCache) cache = {};
+  if (config.noCache || !cache || cache.cacheVersion !== 2) cache = { cacheVersion: 2 }; // schema v2: legacy records without mattingSig are invalidated automatically
+  cache.cacheVersion = 2;
   // Stage 21: optional AI anime super-resolution on the unique source frames,
   // before RIFE sampling and before matting. A lossless 4:4:4 intermediate
   // keeps restored line art intact until the final delivery encode.
@@ -411,6 +453,7 @@ export async function runPipeline(config) {
     maskConfidence = getMaskConfidence(layers);
     W = layers.input.width; H = layers.input.height; frames = layers.frames.length;
     for (const sub of ['fg', 'bg']) cpSync(path.join(matDir, sub), path.join(siteDir, sub), { recursive: true });
+    if (layers.depthModel) cpSync(path.join(matDir, 'depth'), path.join(siteDir, 'depth'), { recursive: true });
     // Native-background mode needs the untouched original frame for every
     // matted shot: the isnet alpha is a control mask only, never a replacement.
     const nativeFramesDir = path.join(siteDir, 'frames');
@@ -450,16 +493,45 @@ export async function runPipeline(config) {
   if (config.preset) timeline = timeline.map(e => ({ ...e, preset: config.preset }));
   writeFileSync(path.join(workDir, 'audio-timeline-trimmed.json'), JSON.stringify(timeline, null, 1));
 
-  const assetCopy = (src, base) => { if (!src) return null; if (!existsSync(src)) throw new Error('asset not found: ' + src);
-    let file = src, ext = path.extname(src).toLowerCase(); if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) { file = path.join(workDir, 'input', base + '.jpg'); if (!existsSync(file)) { const ar = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', src, '-frames:v', '1', '-q:v', '2', file], { encoding: 'utf8' }); if (ar.status !== 0) throw new Error('asset decode failed: ' + src); } ext = '.jpg'; }
-    const dest = path.join(metaDir, base + ext); copyFileSync(file, dest); return 'pro/' + base + ext; };
-  const customBgRel = assetCopy(config.customBg, 'customBg'); const midRel = assetCopy(config.midTexture, 'midTexture');
+  const prepareAsset = (src, base) => { if (!src) return { single: null, seq: false }; if (!existsSync(src)) throw new Error('asset not found: ' + src);
+    const ext = path.extname(src).toLowerCase();
+    if (['.mp4', '.webm', '.mov', '.mkv'].includes(ext)) {
+      const seqName = base + 'Frames', seqDir = path.join(siteDir, seqName); rmSync(seqDir, { recursive: true, force: true }); mkdirSync(seqDir, { recursive: true });
+      const ar = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-stream_loop', '-1', '-i', src, '-vf', 'fps=' + fps + ',scale=' + W + ':' + H, '-frames:v', String(frames), path.join(seqDir, 'frame-%04d.png')], { encoding: 'utf8' });
+      if (ar.status !== 0) throw new Error('asset video decode failed: ' + src + ' ' + String(ar.stderr).slice(0, 160));
+      const made = readdirSync(seqDir).filter(f => f.endsWith('.png')).length;
+      if (!made) throw new Error('asset video decode produced no frames: ' + src);
+      return { single: null, seq: true };
+    }
+    let file = src; if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) { file = path.join(workDir, 'input', base + '.jpg'); if (!existsSync(file)) { const ar = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', src, '-frames:v', '1', '-q:v', '2', file], { encoding: 'utf8' }); if (ar.status !== 0) throw new Error('asset decode failed: ' + src); } }
+    const dest = path.join(metaDir, base + (['.png', '.jpg', '.jpeg', '.webp'].includes(ext) ? ext : '.jpg')); copyFileSync(file, dest); return { single: 'pro/' + path.basename(dest), seq: false };
+  };
+  const customAsset = prepareAsset(config.customBg, 'customBg'), midAsset = prepareAsset(config.midTexture, 'midTexture');
+  const customBgRel = customAsset.single, midRel = midAsset.single;
+  const hudConfig = config.hud ? JSON.parse(readFileSync(config.hud, 'utf8')) : (timelineData.hud ?? null);
+  const audioData = { onsets: timelineData.onsets ?? {}, beats: timelineData.beats ?? [], sections: timelineData.sections ?? [] };
+  const hasDepth = Boolean(layers && layers.depthModel && layers.frames?.[0]?.depth);
   const history = [];
   const authoredOverrides = config.timeline && timelineData.overrides && typeof timelineData.overrides === 'object' ? timelineData.overrides : {};
-  const result = await renderWithSelfHealing({ maxIterations: maxHeal, initialOverrides: authoredOverrides, onIteration: entry => {
+  let healOverrides = authoredOverrides, preflight = null;
+  if (config.preflight !== false) {
+    try {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        writeFileSync(path.join(siteDir, 'preflight.html'), buildSceneHtml({ timeline, overrides: healOverrides, fps, frames, width: 640, height: 360, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox), flowFrames: timelineData.flowFrames?.frames ?? [], frameExt, hasDepth, customBgSeq: customAsset.seq, midSeq: midAsset.seq, hud: hudConfig, audioData }));
+        const pfReport = await preflightAudit({ siteDir, workDir, timeline, fps, frames, hasMatting: matting === 'auto', fgDir: matting === 'auto' ? path.join(workDir, 'matting', 'fg') : null, python });
+        const pfPass = Object.values(pfReport.presets ?? {}).every(bucket => bucket.status === 'PASS');
+        preflight = { attempts: attempt, accepted: pfPass, overrides: healOverrides, report: pfReport };
+        if (pfPass) break;
+        const pfPatch = healPresetOverrides(pfReport, healOverrides, { iteration: attempt + 1 });
+        if (!pfPatch.healed) break;
+        healOverrides = pfPatch.overridesByPreset;
+      }
+    } catch (error) { preflight = { accepted: false, attempts: preflight?.attempts ?? 0, error: String(error?.message ?? error) }; }
+  }
+  const result = await renderWithSelfHealing({ maxIterations: preflight?.accepted ? 1 : maxHeal, initialOverrides: healOverrides, onIteration: entry => {
       history.push(entry); writeFileSync(path.join(workDir, 'heal-history.json'), JSON.stringify(history, null, 1)); },
     render: (overrides, iteration) => {
-      writeFileSync(path.join(siteDir, 'index.html'), buildSceneHtml({ timeline, overrides, fps, frames, width: W, height: H, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox), flowFrames: timelineData.flowFrames?.frames ?? [], frameExt }));
+      writeFileSync(path.join(siteDir, 'index.html'), buildSceneHtml({ timeline, overrides, fps, frames, width: W, height: H, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox), flowFrames: timelineData.flowFrames?.frames ?? [], frameExt, hasDepth, customBgSeq: customAsset.seq, midSeq: midAsset.seq, hud: hudConfig, audioData }));
       writeFileSync(path.join(siteDir, 'meta.json'), JSON.stringify({ id: 'openmotion-pro', title: 'OpenMotion Pro' }));
       writeFileSync(path.join(siteDir, 'hyperframes.json'), JSON.stringify({ fps, width: W, height: H }, null, 2));
       const renderDir = path.join(workDir, 'renders'); mkdirSync(renderDir, { recursive: true });
@@ -489,14 +561,16 @@ export async function runPipeline(config) {
   const presetCounts = timeline.reduce((m, e) => ((m[e.preset] = (m[e.preset] ?? 0) + 1), m), {});
   const manifest = { schema: PRO_RUN_SCHEMA, createdAt: new Date().toISOString(),
     input: { video, audio: audioSource, audioSource: audioSource ? (config.audio ? 'file' : 'video-track') : 'none' },
-    config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null, noDedupe: Boolean(config.noDedupe), noLetterbox: Boolean(config.noLetterbox), upscale: config.upscale || 'off', maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, losslessFrames: Boolean(config.losslessFrames), outCrf: config.outCrf ?? 18 },
+    config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null, hud: hudConfig?.enabled ? hudConfig : null, depthModel: layers?.depthModel ?? null, noDedupe: Boolean(config.noDedupe), noLetterbox: Boolean(config.noLetterbox), upscale: config.upscale || 'off', maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, losslessFrames: Boolean(config.losslessFrames), outCrf: config.outCrf ?? 18 },
     timeline: { path: 'audio-timeline.json', trimmedPath: 'audio-timeline-trimmed.json', default: Boolean(timelineData.default), entries: timeline.length, presetCounts,
       flowTransitionFrames: timelineData.flowFrames?.frames?.length ?? 0,
       authored: config.timeline ?? null, velocityTimeline: config.velocityTimeline ?? null },
-    matting: layers ? { manifest: 'matting/layers-manifest.json', backend: layers.backend, alphaMean: layers.alphaMean, boundaryConfidence: layers.boundaryConfidence ?? null, dofEligible: maskConfidence?.clear ?? false } : null,
+    cacheVersion: 2,
+    matting: layers ? { manifest: 'matting/layers-manifest.json', backend: layers.backend, alphaMean: layers.alphaMean, boundaryConfidence: layers.boundaryConfidence ?? null, dofEligible: maskConfidence?.clear ?? false, depthModel: layers.depthModel ?? null, depthProvider: layers.depthProvider ?? null } : null,
     qa: { reportPath: 'qa/qa-report.json', finalReportPath: 'qa-report-final.json', summary: result.report?.summary ?? null,
       presets: Object.fromEntries(Object.entries(result.report?.presets ?? {}).map(([k, v]) => [k, { status: v.status, codes: v.codes }])) },
     heal: { accepted: result.accepted, iterations: result.iterations, overrides: result.overrides, historyPath: 'heal-history.json' },
+    preflight: preflight ? { accepted: preflight.accepted ?? false, attempts: preflight.attempts ?? 0, error: preflight.error ?? null, report: preflight.attempts ? 'preflight/qa-report.json' : null } : null,
     velocity: velocityInfo ? { planPath: 'retime/rife-plan.json', sourceFrames: velocityInfo.sourceFrames, uniqueFrames: velocityInfo.uniqueFrames,
       duplicateFrames: velocityInfo.duplicateFrames, poolCount: velocityInfo.poolCount, factor: velocityInfo.factor, slowmoFactor: velocityInfo.slowmoFactor,
       dedupe: velocityInfo.dedupe ?? true, dedupThreshold: velocityInfo.dedupThreshold ?? DEFAULT_DEDUP_THRESHOLD, minRampGap: velocityInfo.minRampGap ?? 1.2 } : null,

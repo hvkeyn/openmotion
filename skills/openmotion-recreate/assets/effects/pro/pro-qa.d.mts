@@ -7,3 +7,4 @@ export declare function analyzeFrame(rgba: Uint8Array | Uint8ClampedArray, optio
       referenceRgba?: Uint8Array | Uint8ClampedArray | null; referenceSharpness?: number | null; sharpnessExempt?: boolean;
 }): Record<string, any>;
 export declare function auditFrames(framesDir: string, presetTimeline?: any[], options?: { thresholds?: Record<string, any> | any }): Promise<Record<string, any>>;
+export declare function selectPreflightTimes(timeline?: any[], duration?: number, options?: { max?: number }): number[];

@@ -71,7 +71,7 @@ function main() {
   }
   const files = readdirSync(framesDir).filter(name => /\.(png|jpe?g|webp)$/i.test(name)).sort();
   const python = findPython(value('--py'));
-  const worker = spawnSync(python, [WORKER, '--frames', framesDir, '--out', outDir, '--model', model, '--dilate', String(value('--dilate') || 10), '--temporal', '1'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, windowsHide: true });
+  const worker = spawnSync(python, [WORKER, '--frames', framesDir, '--out', outDir, '--model', model, '--dilate', String(value('--dilate') || 10), '--temporal', '1', '--depth', String(value('--depth') ?? '1'), ...(value('--depth-model') ? ['--depth-model', value('--depth-model')] : [])], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, windowsHide: true });
   let result;
   try { result = JSON.parse(worker.stdout.trim().split('\n').filter(Boolean).pop()); }
   catch { throw new Error('matting worker failed: ' + (worker.stderr || worker.stdout || '').slice(0, 400)); }
@@ -86,8 +86,9 @@ function main() {
     provider: result.provider ?? null, msPerFrame: result.msPerFrame ?? null,
     fallbackReasons: result.fallbackReasons ?? [], alphaMean: result.alphaMean, boundaryConfidence: result.boundaryConfidence ?? null,
     cleanPlateUnchangedShare: result.cleanPlateUnchangedShare,
-    layers: { source: 'frames', foreground: 'fg', background: 'bg' },
-    frames: result.frames.map((frame, i) => ({ index: i + 1, t: isImage ? 0 : Number((start + i / fps).toFixed(3)), source: 'frames/' + frame.source, fg: frame.fg, bg: frame.bg })),
+    layers: { source: 'frames', foreground: 'fg', background: 'bg', depth: result.depthModel ? 'depth' : null },
+    depthModel: result.depthModel ?? null, depthProvider: result.depthProvider ?? null, depthMsPerFrame: result.depthMsPerFrame ?? null, depthReason: result.depthReason ?? null,
+    frames: result.frames.map((frame, i) => ({ index: i + 1, t: isImage ? 0 : Number((start + i / fps).toFixed(3)), source: 'frames/' + frame.source, fg: frame.fg, bg: frame.bg, depth: frame.depth ?? null })),
   };
   const errors = validateLayersManifest(manifest);
   if (errors.length) throw new Error('layers manifest invalid: ' + errors.join('; '));

@@ -115,3 +115,19 @@ test('auditFrames loads per-frame referenceFile and reports sharpness ratio', as
     assert.ok(report.presets.hardImpact.sharpnessRatioMin < 0.65);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+import { selectPreflightTimes } from '../../skills/openmotion-recreate/assets/effects/pro/pro-qa.mjs';
+test('Stage 17 Fast Pre-Flight selects up to 12 unique beat peaks and preset boundaries', () => {
+  const tl = [
+    { preset: 'smoothFlow', start: 0, end: 2, intensity: 0.5 },
+    { preset: 'hardImpact', start: 2, end: 2.6, peak: 2.25, intensity: 0.9 },
+    { preset: 'hardImpact', start: 2.6, end: 3.2, peak: 2.8, intensity: 0.9 },
+    { preset: 'cyberpunkChromatic', start: 3.2, end: 4.5, intensity: 0.7 },
+  ];
+  const times = selectPreflightTimes(tl, 4.5, { max: 12 });
+  assert.ok(times.length >= 4 && times.length <= 12);
+  assert.ok(times.some((t: number) => Math.abs(t - 2.25) < 0.01), 'peak included');
+  assert.ok(times.some((t: number) => Math.abs(t - 3.2) < 0.05), 'preset boundary included');
+  assert.equal(new Set(times).size, times.length);
+  assert.ok(times.every((t: number) => t >= 0 && t < 4.5));
+});

@@ -153,3 +153,19 @@ test('main MCP dispatcher tools/call openmotion_pro_patch_segment edits the plan
     assert.equal(saved.revision, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('Stage 17 montage hud schema + cacheVersion 2 affect segment signatures', () => {
+  const plan = buildMontagePlan({ timeline, duration: 4 }, shots, { fps: 30, hud: { enabled: true, theme: 'cyber', title: 'ENDFIELD', subtitle: 'TEST', showBeatMeter: true, showCrosshair: false } });
+  assert.equal(plan.hud.enabled, true);
+  assert.equal(plan.hud.theme, 'cyber');
+  assert.equal(plan.hud.title, 'ENDFIELD');
+  assert.equal(plan.hud.showCrosshair, false);
+  const off = buildMontagePlan({ timeline, duration: 4 }, shots, { fps: 30 });
+  assert.equal(off.hud.enabled, false);
+  const a = segmentSignature(plan.clips[0], { width: 1280, fps: 30, matting: 'auto', style: 'default', hud: plan.hud });
+  const b = segmentSignature(plan.clips[0], { width: 1280, fps: 30, matting: 'auto', style: 'default', hud: { ...plan.hud, title: 'OTHER' } });
+  assert.notEqual(a, b, 'hud is part of the segment cache signature');
+  const patched = patchSegment(plan, { from: 0, to: 1, hud: { title: 'CHANGED' } });
+  assert.equal(patched.plan.hud.title, 'CHANGED');
+  assert.ok(patched.changedClipIds.length > 0);
+});
