@@ -109,6 +109,22 @@ def backend(requested):
             return 'rembg:isnet-anime', rembg_alpha, reasons
         except Exception as error:
             reasons.append('rembg isnet-anime unavailable: ' + str(error).splitlines()[0][:160])
+    if requested in ('isnet-general-use', 'u2net', 'u2net_human_seg', 'birefnet-general-lite'):
+        try:
+            _add_nvidia_dll_dirs()
+            from rembg import remove, new_session
+            from PIL import Image
+            session = new_session(requested, providers=['CUDAExecutionProvider', 'CPUExecutionProvider'])
+            active = list(session.inner_session.get_providers())
+            STATE['provider'] = active[0] if active else 'unknown'
+            STATE['providers'] = active
+
+            def rembg_general_alpha(img, _session=session):
+                out = remove(Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)), session=_session, only_mask=True)
+                return np.asarray(out.convert('L'), dtype=np.float32) / 255.0
+            return 'rembg:' + requested, rembg_general_alpha, reasons
+        except Exception as error:
+            reasons.append('rembg %s unavailable: %s' % (requested, str(error).splitlines()[0][:160]))
     return 'grabcut', grabcut_alpha, reasons
 
 
@@ -268,6 +284,33 @@ def main():
         alpha = fn(img); alpha = np.clip(alpha.astype(np.float32), 0.0, 1.0)
         infer_ms.append((time.perf_counter() - t_infer) * 1000.0)
         alphas.append(alpha); lumas.append(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0)
+    # Auto backend robustness: isnet-anime can collapse to a ghost mask on
+    # stylised overlays / profile shots. Detect unstable coverage and fall back
+    # to the better-covered general model for the WHOLE clip (no per-frame model flicker).
+    if a.model == 'auto' and name == 'rembg:isnet-anime' and len(alphas) > 2:
+        cov = [float(x.mean()) for x in alphas]
+        low_share = sum(1 for m in cov if m < 0.03) / max(1, len(cov))
+        if low_share > 0.15 or float(np.median(cov)) < 0.02:
+            for alt in ('isnet-general-use', 'u2net', 'u2net_human_seg', 'birefnet-general-lite'):
+                try:
+                    name2, fn2, _reasons2 = backend(alt)
+                    if not name2.startswith('rembg:'):
+                        continue
+                    alphas2 = []; infer2 = []
+                    for file in files:
+                        img = cv2.imread(str(file), cv2.IMREAD_COLOR)
+                        tt = time.perf_counter()
+                        a2 = np.clip(fn2(img).astype(np.float32), 0.0, 1.0)
+                        infer2.append((time.perf_counter() - tt) * 1000.0)
+                        alphas2.append(a2)
+                    cov2 = [float(x.mean()) for x in alphas2]
+                    low2 = sum(1 for m in cov2 if m < 0.03) / max(1, len(cov2))
+                    if low2 < low_share and low2 <= 0.15 and float(np.mean(cov2)) > float(np.mean(cov)):
+                        reasons.append('auto fallback: isnet-anime coverage median %.3f low-share %.2f -> %s' % (float(np.median(cov)), low_share, name2))
+                        name = name2; fn = fn2; alphas = alphas2; infer_ms = infer2
+                        break
+                except Exception as error:
+                    reasons.append('fallback %s failed: %s' % (alt, str(error).splitlines()[0][:120]))
     if a.temporal and len(alphas) > 1: alphas = temporal_smooth(alphas, lumas)
     depths = []; depth_meta = None; depth_provider = None; depth_reason = None
     depth_path = None
