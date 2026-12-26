@@ -201,7 +201,7 @@ test('Stage 19 native-background mode loads original frames (not inpaint), uses 
   const base = { timeline: buildDefaultTimeline(2).timeline, overrides: {}, fps: 24, frames: 48, width: 1920, height: 1080, duration: 2, hasMatting: true,
     maskConfidence: getMaskConfidence({ alphaMean: 0.12, boundaryConfidence: 0.25 }) };
   const native = buildSceneHtml(base);
-  assert.ok(native.includes('const MASK_ONLY = HAS_MATTING && !CUSTOM_BG;'));
+  assert.ok(native.includes('const MASK_ONLY = HAS_MATTING && !CUSTOM_BG && !CUSTOM_BG_SEQ;'));
   assert.ok(native.includes('const bgs = HAS_MATTING && CUSTOM_BG ?'), 'native mode must not load inpaint clean plates');
   assert.ok(native.includes("const srcs = (!HAS_MATTING || !CUSTOM_BG) ? await Promise.all(FRAME_INDICES.map(i => load('frames/frame-' + pad(i + 1) + '.' + FRAME_EXT))) : null;"));
   assert.ok(native.includes("const FRAME_EXT = \"jpg\";"));
