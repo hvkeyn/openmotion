@@ -360,6 +360,7 @@ async function qaVideo({ workDir, video, timeline, fps, frames, hasMatting, widt
 }
 
 export async function runPipeline(config) {
+  const timingStart = Date.now(), timings = { stages: {} };
   for (const f of [config.video, config.audio].filter(Boolean)) if (!existsSync(f)) throw new Error('Input not found: ' + f);
   let { video } = config;
   const { out, workDir, fps, width, matting, maxHeal } = config;
@@ -411,8 +412,9 @@ export async function runPipeline(config) {
   // An authored montage timeline is a fidelity-critical master too: keep the
   // RIFE intermediate lossless, like the Real-ESRGAN path.
   const losslessIntermediate = Boolean(upscaleInfo) || Boolean(config.timeline);
-  let videoForLayers = videoForUpscale, velocityInfo = null;
+  let videoForLayers = videoForUpscale, velocityInfo = null, rifeStarted = 0;
   if ((config.velocity || 'off') === 'auto') {
+    rifeStarted = Date.now();
     const tlFileEarly = path.join(workDir, 'audio-timeline.json');
     let vt;
     if (config.velocityTimeline) vt = JSON.parse(readFileSync(config.velocityTimeline, 'utf8'));
@@ -435,6 +437,7 @@ export async function runPipeline(config) {
     }
     videoForLayers = path.join(rifeDir, 'retimed.mp4');
   }
+  timings.rifeMs = rifeStarted ? Date.now() - rifeStarted : 0;
   // Matting cache depends ONLY on source pixels/geometry — NOT on preset/style/customBg/midTexture/rim.
   const mattingSig = mattingCacheSignature(videoForLayers, { fps, width, matting, model: config.model || 'auto' });
   const frameExt = config.losslessFrames ? 'png' : 'jpg';
@@ -443,13 +446,16 @@ export async function runPipeline(config) {
   let layers = null, maskConfidence = null, W, H, frames;
   if (matting === 'auto') {
     const matDir = path.join(workDir, 'matting'), manifestPath = path.join(matDir, 'layers-manifest.json');
+    const mattingClock = Date.now(), mattingWasCached = cache.mattingSig === mattingSig && existsSync(manifestPath);
     if (cache.mattingSig !== mattingSig || !existsSync(manifestPath)) {
       rmSync(matDir, { recursive: true, force: true });
       const m = spawnSync(process.execPath, [path.join(HERE, 'pro-matting.mjs'), videoForLayers, '--out', matDir, '--model', config.model || 'auto', '--fps', String(fps), '--width', String(width), '--py', python], { stdio: 'inherit' });
       if (m.status !== 0) throw new Error('pro-matting failed');
       cache.mattingSig = mattingSig;
     }
+    timings.mattingMs = Date.now() - mattingClock; timings.mattingCached = mattingWasCached;
     layers = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    timings.mattingMsPerFrame = layers.msPerFrame ?? null; timings.depthMsPerFrame = layers.depthMsPerFrame ?? null; timings.depthModel = layers.depthModel ?? null;
     maskConfidence = getMaskConfidence(layers);
     W = layers.input.width; H = layers.input.height; frames = layers.frames.length;
     for (const sub of ['fg', 'bg']) cpSync(path.join(matDir, sub), path.join(siteDir, sub), { recursive: true });
@@ -513,12 +519,14 @@ export async function runPipeline(config) {
   const hasDepth = Boolean(layers && layers.depthModel && layers.frames?.[0]?.depth);
   const history = [];
   const authoredOverrides = config.timeline && timelineData.overrides && typeof timelineData.overrides === 'object' ? timelineData.overrides : {};
-  let healOverrides = authoredOverrides, preflight = null;
+  let healOverrides = authoredOverrides, preflight = null, preflightMs = 0;
   if (config.preflight !== false) {
     try {
       for (let attempt = 1; attempt <= 2; attempt++) {
         writeFileSync(path.join(siteDir, 'preflight.html'), buildSceneHtml({ timeline, overrides: healOverrides, fps, frames, width: 640, height: 360, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox), flowFrames: timelineData.flowFrames?.frames ?? [], frameExt, hasDepth, customBgSeq: customAsset.seq, midSeq: midAsset.seq, hud: hudConfig, audioData }));
+        const pfClock = Date.now();
         const pfReport = await preflightAudit({ siteDir, workDir, timeline, fps, frames, hasMatting: matting === 'auto', fgDir: matting === 'auto' ? path.join(workDir, 'matting', 'fg') : null, python });
+        preflightMs += Date.now() - pfClock;
         const pfPass = Object.values(pfReport.presets ?? {}).every(bucket => bucket.status === 'PASS');
         preflight = { attempts: attempt, accepted: pfPass, overrides: healOverrides, report: pfReport };
         if (pfPass) break;
@@ -528,9 +536,12 @@ export async function runPipeline(config) {
       }
     } catch (error) { preflight = { accepted: false, attempts: preflight?.attempts ?? 0, error: String(error?.message ?? error) }; }
   }
+  timings.preflightMs = preflightMs;
+  let highRenderMs = 0, qaMs = 0, highRenderCalls = 0;
   const result = await renderWithSelfHealing({ maxIterations: preflight?.accepted ? 1 : maxHeal, initialOverrides: healOverrides, onIteration: entry => {
       history.push(entry); writeFileSync(path.join(workDir, 'heal-history.json'), JSON.stringify(history, null, 1)); },
     render: (overrides, iteration) => {
+      const renderClock = Date.now();
       writeFileSync(path.join(siteDir, 'index.html'), buildSceneHtml({ timeline, overrides, fps, frames, width: W, height: H, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox), flowFrames: timelineData.flowFrames?.frames ?? [], frameExt, hasDepth, customBgSeq: customAsset.seq, midSeq: midAsset.seq, hud: hudConfig, audioData }));
       writeFileSync(path.join(siteDir, 'meta.json'), JSON.stringify({ id: 'openmotion-pro', title: 'OpenMotion Pro' }));
       writeFileSync(path.join(siteDir, 'hyperframes.json'), JSON.stringify({ fps, width: W, height: H }, null, 2));
@@ -539,9 +550,10 @@ export async function runPipeline(config) {
       const r = spawnSync(process.execPath, [cli, 'render', siteDir, '--output', videoOut, '--fps', String(fps), '--quality', 'high'],
         { stdio: 'inherit', env: { ...process.env, TEMP: renderTemp.tempDir, TMP: renderTemp.tempDir } });
       if (r.status !== 0) throw new Error('HyperFrames render failed in iteration ' + iteration);
+      highRenderMs += Date.now() - renderClock; highRenderCalls++;
       return videoOut;
     },
-    audit: (videoOut, iteration) => qaVideo({ workDir, video: videoOut, timeline, fps, frames, hasMatting: matting === 'auto', width: W, height: H, python, ffmpeg, frameExt, flowFrames: timelineData.flowFrames?.frames ?? [] }),
+    audit: (videoOut, iteration) => { const qaClock = Date.now(); const report = qaVideo({ workDir, video: videoOut, timeline, fps, frames, hasMatting: matting === 'auto', width: W, height: H, python, ffmpeg, frameExt, flowFrames: timelineData.flowFrames?.frames ?? [] }); qaMs += Date.now() - qaClock; return report; },
   });
   const finalVideo = result.video;
   mkdirSync(path.dirname(out), { recursive: true });
@@ -559,6 +571,7 @@ export async function runPipeline(config) {
   copyFileSync(path.join(workDir, 'qa', 'qa-report.json'), path.join(workDir, 'qa-report-final.json'));
   writeFileSync(path.join(workDir, 'heal-history.json'), JSON.stringify(history, null, 1));
   const presetCounts = timeline.reduce((m, e) => ((m[e.preset] = (m[e.preset] ?? 0) + 1), m), {});
+  timings.highRenderMs = highRenderMs; timings.highRenderCalls = highRenderCalls; timings.qaMs = qaMs; timings.preflightMs = preflightMs; timings.totalMs = Date.now() - timingStart;
   const manifest = { schema: PRO_RUN_SCHEMA, createdAt: new Date().toISOString(),
     input: { video, audio: audioSource, audioSource: audioSource ? (config.audio ? 'file' : 'video-track') : 'none' },
     config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null, hud: hudConfig?.enabled ? hudConfig : null, depthModel: layers?.depthModel ?? null, noDedupe: Boolean(config.noDedupe), noLetterbox: Boolean(config.noLetterbox), upscale: config.upscale || 'off', maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, losslessFrames: Boolean(config.losslessFrames), outCrf: config.outCrf ?? 18 },
@@ -566,6 +579,7 @@ export async function runPipeline(config) {
       flowTransitionFrames: timelineData.flowFrames?.frames?.length ?? 0,
       authored: config.timeline ?? null, velocityTimeline: config.velocityTimeline ?? null },
     cacheVersion: 2,
+    timings,
     matting: layers ? { manifest: 'matting/layers-manifest.json', backend: layers.backend, alphaMean: layers.alphaMean, boundaryConfidence: layers.boundaryConfidence ?? null, dofEligible: maskConfidence?.clear ?? false, depthModel: layers.depthModel ?? null, depthProvider: layers.depthProvider ?? null } : null,
     qa: { reportPath: 'qa/qa-report.json', finalReportPath: 'qa-report-final.json', summary: result.report?.summary ?? null,
       presets: Object.fromEntries(Object.entries(result.report?.presets ?? {}).map(([k, v]) => [k, { status: v.status, codes: v.codes }])) },
@@ -595,6 +609,7 @@ async function main() {
   if (args.dryRun) { console.log(JSON.stringify({ ...config, steps: ['audio-analysis', 'ai-upscale', 'layer-separation', 'preset-timeline', 'webgl-render', 'qa-audit', 'self-heal', 'audio-mux', 'manifest'] }, null, 2)); return; }
   const res = await runPipeline(config);
   console.log('PRO RUN ' + (res.result.accepted ? 'ACCEPTED' : 'NOT ACCEPTED') + ': ' + res.manifest.qa.summary.pass + '/' + res.manifest.qa.summary.frames + ' QA frames PASS, ' + res.result.iterations + ' iterations -> ' + res.manifest.output);
+  console.log('PRO TIMINGS ' + JSON.stringify(res.manifest.timings));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
