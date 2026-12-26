@@ -53,7 +53,8 @@
     "db:migrate": "node --experimental-strip-types src/db/migrate.ts",
     "s3:init": "node --experimental-strip-types scripts/init-s3.ts",
     "openapi:generate": "node scripts/generate-openapi.ts",
-    "openapi:check": "node scripts/generate-openapi.ts --check"
+    "openapi:check": "node scripts/generate-openapi.ts --check",
+    "mcp": "node skills/openmotion-recreate/assets/effects/pro/openmotion-mcp.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.782.0",

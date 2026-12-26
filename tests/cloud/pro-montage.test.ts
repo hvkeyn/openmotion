@@ -66,7 +66,8 @@ test('patchSegment changes only overlapping clips and reports a segment-only re-
 });
 
 test('MCP tool catalogue exposes the three pro tools and patch tool edits a plan file', async () => {
-  assert.deepEqual(PRO_MCP_TOOLS.map(t => t.name).sort(), ['openmotion_pro_analyze_media', 'openmotion_pro_build_prototype', 'openmotion_pro_patch_segment']);
+  const names = PRO_MCP_TOOLS.map((t: any) => t.name);
+  for (const n of ['openmotion_pro_analyze_media', 'openmotion_pro_build_prototype', 'openmotion_pro_patch_segment', 'openmotion_pro_help', 'openmotion_pro_list_presets', 'openmotion_pro_probe_media', 'openmotion_pro_matte', 'openmotion_pro_upscale', 'openmotion_pro_inspect_run', 'openmotion_pro_render_clip']) assert.ok(names.includes(n), 'missing tool ' + n);
   for (const tool of PRO_MCP_TOOLS) assert.equal(tool.inputSchema.type, 'object');
   const dir = mkdtempSync(path.join(tmpdir(), 'om-montage-'));
   try {
@@ -168,4 +169,48 @@ test('Stage 17 montage hud schema + cacheVersion 2 affect segment signatures', (
   const patched = patchSegment(plan, { from: 0, to: 1, hud: { title: 'CHANGED' } });
   assert.equal(patched.plan.hud.title, 'CHANGED');
   assert.ok(patched.changedClipIds.length > 0);
+});
+
+test('unified Pro MCP: help topics, extensible notes, presets and resources', async () => {
+  const before = process.env.OPENMOTION_PRO_HELP_DIR;
+  const dir = mkdtempSync(path.join(tmpdir(), 'om-help-'));
+  try {
+    const list = await callProTool('openmotion_pro_help', { action: 'list' });
+    assert.ok(list.topics.length >= 4);
+    const overview = await callProTool('openmotion_pro_help', { action: 'read', topic: 'overview' });
+    assert.ok(overview.text.includes('OpenMotion Pro MCP'));
+    const search = await callProTool('openmotion_pro_help', { action: 'search', query: 'halo' });
+    assert.ok(search.results.length > 0);
+    process.env.OPENMOTION_PRO_HELP_DIR = dir;
+    const added = await callProTool('openmotion_pro_help', { action: 'add_note', title: 'Useful lesson', body: 'Trim before dreamyAnime on dark shots.', tags: ['qa'] });
+    assert.ok(added.topic.slug.startsWith('note-'));
+    const after = await callProTool('openmotion_pro_help', { action: 'list' });
+    assert.ok(after.topics.some((t: any) => t.slug === added.topic.slug));
+    const presets = await callProTool('openmotion_pro_list_presets', {});
+    const { PRO_PRESETS } = await import('../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs');
+    assert.equal(presets.count, Object.keys(PRO_PRESETS).length);
+    assert.ok(presets.presets.some((p: any) => p.name === 'parallax25D'));
+  } finally {
+    if (before === undefined) delete process.env.OPENMOTION_PRO_HELP_DIR; else process.env.OPENMOTION_PRO_HELP_DIR = before;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('unified openmotion-mcp entrypoint exposes resources and print-config', () => {
+  const cli = fileURLToPath(new URL('../../skills/openmotion-recreate/assets/effects/pro/openmotion-mcp.mjs', import.meta.url));
+  const config = spawnSync(process.execPath, [cli, '--print-config'], { encoding: 'utf8' });
+  assert.equal(config.status, 0);
+  const cfg = JSON.parse(config.stdout);
+  assert.equal(cfg.mcpServers['openmotion-pro'].command, 'node');
+  const input = [JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }), JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'resources/list' })].join('\n') + '\n';
+  const r = spawnSync(process.execPath, [cli], { input, encoding: 'utf8', timeout: 20000 });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.trim().split('\n').map(l => JSON.parse(l));
+  assert.ok(lines[0].result.capabilities.resources);
+  assert.ok(lines[0].result.capabilities.tools);
+  assert.ok(lines[1].result.resources.some((x: any) => x.uri === 'openmotion://pro/help/overview'));
+  const readIn = [JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'resources/read', params: { uri: 'openmotion://pro/help/overview' } })].join('\n') + '\n';
+  const rr = spawnSync(process.execPath, [cli], { input: readIn, encoding: 'utf8', timeout: 20000 });
+  const rl = JSON.parse(rr.stdout.trim().split('\n')[0]);
+  assert.ok(rl.result.contents[0].text.includes('OpenMotion Pro MCP'));
 });

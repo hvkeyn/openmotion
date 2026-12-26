@@ -1,0 +1,23 @@
+# MCP tools — OpenMotion Pro (local stdio)
+
+| tool | purpose |
+|---|---|
+| `openmotion_pro_analyze_media` | videos[] + optional audio → scene cuts/motion score/audio timeline/recommended montage plan |
+| `openmotion_pro_build_prototype` | render every clip of a montage plan → concat → prototype.mp4 (cached segments) |
+| `openmotion_pro_patch_segment` | patch a time range in the plan → re-render only changed clips → spliced video + elapsedMs |
+| `openmotion_pro_render_clip` | render one clip directly through openmotion-pro (flags: video, out, audio, start, duration, width, style, preset, matting, velocity, upscale, customBg, midTexture, rim, hud, timeline, preflight, maxHeal) |
+| `openmotion_pro_matte` | run pro-matting (learned alpha/clean plate/depth) on a clip; returns manifest summary |
+| `openmotion_pro_upscale` | Real-ESRGAN realesr-animevideov3 x2 + Lanczos into outDir |
+| `openmotion_pro_probe_media` | ffprobe summary: duration, width, height, fps, bitrate, codec, size |
+| `openmotion_pro_inspect_run` | read a work dir's manifest + QA final report + heal/preflight state |
+| `openmotion_pro_list_presets` | all presets/styles with title, description, duration |
+| `openmotion_pro_help` | list/read/search topics; `action:"add_note"` saves an expandable Markdown help note |
+
+Resources: `openmotion://pro/help/<slug>` (also listed by `resources/list`). Read them with `resources/read` or `openmotion_pro_help`.
+
+Conventions:
+- Paths may be absolute; URLs are downloaded/cached by `resolveMediaInput`.
+- Every long-running result includes `elapsedMs` or is a manifest with timings.
+- Calls are synchronous inside the MCP request (stdio single-thread); expect minutes for matting/renders.
+- If an argument is missing, the error text names the field.
+- `openmotion_pro_help` examples: `{action:"list"}`, `{action:"read",topic:"pipeline"}`, `{action:"search",query:"halo"}`.

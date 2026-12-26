@@ -109,12 +109,12 @@ The Pro engine lives in `assets/effects/pro/` (WebGL2 ProCompositor, presets, QA
 - `patchSegment(plan, {from,to,preset,background,rimIntensity,effects,speed})` edits only overlapping clips and returns
   `changedClipIds`, `changedRange`, `rerender:'segment-only'` — re-render the slice and splice it into the finished MP4.
 
-### MCP tools (local stdio server: `node assets/effects/pro/pro-mcp.mjs`)
-- `openmotion_pro_analyze_media` — videos[] (paths or URLs) + optional audio → scene cuts, audio timeline, recommended plan.
-- `openmotion_pro_build_prototype` — planPath/plan + outDir → openmotion-pro run (matting, RIFE, QA self-heal) and manifest.
-- `openmotion_pro_patch_segment` — planPath + from/to + patch fields → updated plan + changed clips only.
-The cloud OpenMotion MCP keeps the project-scoped phase-one tools; this local companion is for machines with CUDA/Vulkan/RIFE
-(registered by pointing a stdio MCP client at the script above).
+### MCP tools (unified local stdio server: `node assets/effects/pro/openmotion-mcp.mjs`, or `npm run mcp`)
+- Entry point: `openmotion-mcp.mjs` (unified wrapper; `--print-config` prints a paste-ready mcpServers JSON, `--help` prints usage). Core engine `pro-mcp.mjs` exports `serveStdio()`, `PRO_MCP_TOOLS`, `callProTool`.
+- Original three: `openmotion_pro_analyze_media` (videos[] + optional audio → scenes/timeline/plan), `openmotion_pro_build_prototype` (plan → openmotion-pro run → manifest), `openmotion_pro_patch_segment` (plan time range → only changed clips re-rendered → splices).
+- Added: `openmotion_pro_help` (list/read/search topics + add_note → persistent `help/note-*.md`), `openmotion_pro_list_presets` (23 live presets + styles), `openmotion_pro_probe_media`, `openmotion_pro_matte`, `openmotion_pro_upscale`, `openmotion_pro_inspect_run`, `openmotion_pro_render_clip`.
+- Resources: `openmotion://pro/help/<slug>` (overview, pipeline, presets, recipes, tools + user notes) through `resources/list|read`. Help is plain Markdown under `assets/effects/pro/help`, so any agent can extend it with `openmotion_pro_help({action:'add_note'})` or by dropping a file there.
+- The cloud OpenMotion MCP keeps the project-scoped phase-one tools; this local companion is for machines with CUDA/Vulkan/RIFE. Both can be configured side by side.
 
 ### Agent protocol for a user request ("make an AMV from these links")
 1. Call `openmotion_pro_analyze_media` with every link + the audio track. Inspect `scenes`, `plan.clips`, `plan.presetCounts`.

@@ -12,9 +12,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeAudio, buildAudioTimeline, decodeAudio } from './pro-audio.mjs';
 import { buildMontagePlan, detectScenes, patchSegment, analyzeVideoScenes, resolveMediaInput, renderMontagePlan, splicePatchedSegment, MONTAGE_SCHEMA } from './pro-montage.mjs';
+import { listHelp, readHelp, searchHelp, addHelpNote, HELP_SCHEMA } from './pro-help.mjs';
+import { PRO_PRESETS, PRO_STYLES } from './pro-presets.mjs';
+import { upscaleVideo, UPSCALE_MODEL } from './pro-upscale.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-export const PRO_MCP_VERSION = '1.0.0';
+export const PRO_MCP_VERSION = '1.1.0';
 
 export const PRO_MCP_TOOLS = [
   { name: 'openmotion_pro_analyze_media', title: 'OpenMotion Pro Р’В· Analyze Media',
@@ -29,6 +32,29 @@ export const PRO_MCP_TOOLS = [
     inputSchema: { type: 'object', properties: { planPath: { type: 'string' }, outPath: { type: 'string' }, from: { type: 'number' }, to: { type: 'number' }, preset: { type: 'string' },
       background: { type: 'string', description: 'New custom background asset path for the segment.' }, rimIntensity: { type: 'number' },
       effects: { type: 'object', additionalProperties: true }, speed: { type: 'object', additionalProperties: true }, intensity: { type: 'number' } }, required: ['planPath', 'from', 'to'] } },
+
+  { name: 'openmotion_pro_help', title: 'OpenMotion Pro · Help',
+    description: 'Extensible help for the Pro MCP: list/read/search Markdown topics, or add a persistent lesson note (action=add_note). Also exposed as MCP resources openmotion://pro/help/<slug>.',
+    inputSchema: { type: 'object', properties: { action: { enum: ['list', 'read', 'search', 'add_note'] }, topic: { type: 'string' }, query: { type: 'string' }, limit: { type: 'number' },
+      title: { type: 'string' }, body: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } } } } },
+  { name: 'openmotion_pro_list_presets', title: 'OpenMotion Pro · List Presets',
+    description: 'List all OpenMotion Pro presets and styles with descriptions (beat, glitch, epic, flow, enhancement and clean edits).',
+    inputSchema: { type: 'object', properties: {} } },
+  { name: 'openmotion_pro_probe_media', title: 'OpenMotion Pro · Probe Media',
+    description: 'Probe a local video/audio file or URL with ffprobe: duration, width/height, fps, bitrate, codecs, size.',
+    inputSchema: { type: 'object', properties: { source: { type: 'string' }, workDir: { type: 'string' } }, required: ['source'] } },
+  { name: 'openmotion_pro_matte', title: 'OpenMotion Pro · Matte Layers',
+    description: 'Run pro-matting (isnet-anime auto + coverage fallback, birefnet-general-lite quality fallback, depth map, clean background plate) on a video range. Returns the layers manifest.',
+    inputSchema: { type: 'object', properties: { video: { type: 'string' }, outDir: { type: 'string' }, start: { type: 'number' }, duration: { type: 'number' }, fps: { type: 'number' }, width: { type: 'number' }, model: { type: 'string' }, depth: { type: 'boolean' }, dilate: { type: 'number' } }, required: ['video', 'outDir'] } },
+  { name: 'openmotion_pro_upscale', title: 'OpenMotion Pro · Anime Upscale',
+    description: 'Real-ESRGAN realesr-animevideov3 x2 → Lanczos to width, lossless 4:4:4 intermediate (before matting/RIFE).',
+    inputSchema: { type: 'object', properties: { video: { type: 'string' }, outDir: { type: 'string' }, fps: { type: 'number' }, width: { type: 'number' }, scale: { type: 'number' }, model: { type: 'string' }, dedupe: { type: 'boolean' } }, required: ['video', 'outDir'] } },
+  { name: 'openmotion_pro_inspect_run', title: 'OpenMotion Pro · Inspect Run',
+    description: 'Read a Pro work directory: manifest, QA final report summary, preflight/heal state, timings, matting/velocity/upscale info.',
+    inputSchema: { type: 'object', properties: { workDir: { type: 'string' } }, required: ['workDir'] } },
+  { name: 'openmotion_pro_render_clip', title: 'OpenMotion Pro · Render Clip',
+    description: 'Render one clip through the full openmotion-pro pipeline (matting, depth, RIFE, presets, customBg, midTexture, rim, HUD, preflight/self-heal) with arbitrary flags. Returns QA summary + timings.',
+    inputSchema: { type: 'object', properties: { video: { type: 'string' }, out: { type: 'string' }, audio: { type: 'string' }, start: { type: 'number' }, duration: { type: 'number' }, fps: { type: 'number' }, width: { type: 'number' }, style: { type: 'string' }, preset: { type: 'string' }, matting: { enum: ['auto', 'none'] }, velocity: { enum: ['auto', 'off'] }, upscale: { enum: ['auto', 'off'] }, slowmoFactor: { type: 'number' }, maxHeal: { type: 'number' }, rim: { type: 'number' }, customBg: { type: 'string' }, midTexture: { type: 'string' }, hud: { type: ['object', 'string'] }, timeline: { type: ['object', 'string'] }, velocityTimeline: { type: ['object', 'string'] }, preflight: { type: 'boolean' }, workDir: { type: 'string' }, model: { type: 'string' }, noDedupe: { type: 'boolean' }, noLetterbox: { type: 'boolean' }, losslessFrames: { type: 'boolean' } }, required: ['video', 'out'] } },
 ];
 
 function loadPlan(args) {
@@ -86,10 +112,83 @@ export async function callProTool(name, args = {}) {
     const result = await splicePatchedSegment(plan, patch, { workDir, width: args.width ?? 1280, fps: args.fps ?? plan.fps ?? 30, matting: args.matting ?? 'auto', style: args.style ?? 'default', audio: args.audio ?? null, maxHeal: args.maxHeal ?? 3 });
     writeFileSync(outPath, JSON.stringify(result.plan, null, 1));
     return { schema: 'openmotion.pro-patch-segment.v1', planPath: outPath, revision: result.plan.revision, changedClipIds: result.changedClipIds, video: result.video, elapsedMs: result.elapsedMs, renderedClipIds: result.renderedClipIds ?? [], cachedClipIds: result.cachedClipIds ?? [], rerender: 'segment-only' };
-  }  throw new Error('Unknown tool: ' + name);
+  }
+  if (name === 'openmotion_pro_help') {
+    const action = args.action || (args.topic ? 'read' : args.query ? 'search' : 'list');
+    if (action === 'list') return { schema: HELP_SCHEMA, topics: listHelp() };
+    if (action === 'read') { const r = readHelp(args.topic); if (!r) throw new Error('help topic not found: ' + args.topic + ' (try action=list)'); return r; }
+    if (action === 'search') return { schema: HELP_SCHEMA, query: args.query || '', results: searchHelp(args.query, args.limit ?? 5) };
+    if (action === 'add_note') { const r = addHelpNote({ title: args.title, body: args.body, tags: args.tags || [] }); return { schema: HELP_SCHEMA, added: true, topic: r }; }
+    throw new Error('unknown help action: ' + action);
+  }
+  if (name === 'openmotion_pro_list_presets') {
+    return { schema: 'openmotion.pro-presets.v1', styles: PRO_STYLES, count: Object.keys(PRO_PRESETS).length,
+      presets: Object.entries(PRO_PRESETS).map(([name, p]) => ({ name, title: p.title, description: p.description, duration: p.duration })) };
+  }
+  if (name === 'openmotion_pro_probe_media') {
+    if (!args.source) throw new Error('source is required');
+    const src = await resolveMediaInput(args.source, args.workDir || path.join(os.tmpdir(), 'openmotion-pro-probe'));
+    if (!existsSync(src)) throw new Error('media not found: ' + src);
+    const probe = spawnSync(process.env.HYPERFRAMES_FFPROBE_PATH || 'ffprobe', ['-v', 'error', '-show_entries', 'format=duration,size,bit_rate:stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,bit_rate', '-of', 'json', src], { encoding: 'utf8' });
+    if (probe.status !== 0) throw new Error('ffprobe failed: ' + String(probe.stderr).slice(0, 300));
+    const data = JSON.parse(probe.stdout || '{}'); const streams = data.streams || [];
+    const v = streams.find(x => x.codec_type === 'video') || {}; const a = streams.find(x => x.codec_type === 'audio') || null;
+    const rate = String(v.avg_frame_rate || v.r_frame_rate || '0/1').split('/').map(Number); const fps = rate.length === 2 && rate[1] ? rate[0] / rate[1] : Number(v.r_frame_rate) || 0;
+    return { schema: 'openmotion.pro-probe.v1', source: args.source, path: src, duration: Number(data.format?.duration || 0), width: Number(v.width || 0), height: Number(v.height || 0), fps: Number(fps.toFixed(3)),
+      bitrate: Number(v.bit_rate || data.format?.bit_rate || 0), size: Number(data.format?.size || 0), videoCodec: v.codec_name || null, audioCodec: a?.codec_name || null, audio: Boolean(a), streams };
+  }
+  if (name === 'openmotion_pro_matte') {
+    if (!args.video || !args.outDir) throw new Error('video and outDir are required');
+    const outDir = path.resolve(args.outDir); mkdirSync(outDir, { recursive: true });
+    const a = [path.join(HERE, 'pro-matting.mjs'), args.video, '--out', outDir, '--model', args.model || 'auto', '--fps', String(args.fps ?? 30), '--width', String(args.width ?? 1280)];
+    if (args.start !== undefined && args.start !== null) a.push('--start', String(args.start));
+    if (args.duration !== undefined && args.duration !== null) a.push('--duration', String(args.duration));
+    if (args.depth === false) a.push('--depth', '0');
+    if (args.dilate !== undefined && args.dilate !== null) a.push('--dilate', String(args.dilate));
+    const r = spawnSync(process.execPath, a, { encoding: 'utf8', stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 });
+    if (r.status !== 0) throw new Error('pro-matting failed: ' + String(r.stderr || r.stdout || '').slice(-1800));
+    const manifestPath = path.join(outDir, 'layers-manifest.json'); const m = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    return { schema: 'openmotion.pro-matte.v1', manifestPath, backend: m.backend, provider: m.provider ?? null, msPerFrame: m.msPerFrame ?? null, depthModel: m.depthModel ?? null,
+      depthProvider: m.depthProvider ?? null, depthMsPerFrame: m.depthMsPerFrame ?? null, alphaMean: m.alphaMean, boundaryConfidence: m.boundaryConfidence ?? null,
+      cleanPlateUnchangedShare: m.cleanPlateUnchangedShare, fallbackReasons: m.fallbackReasons ?? [], frames: m.frames.length, manifest: m };
+  }
+  if (name === 'openmotion_pro_upscale') {
+    if (!args.video || !args.outDir) throw new Error('video and outDir are required');
+    const outDir = path.resolve(args.outDir);
+    const manifest = await upscaleVideo({ video: args.video, outDir, fps: args.fps ?? 30, width: args.width ?? 1280, scale: args.scale ?? 2, model: args.model ?? UPSCALE_MODEL, dedupe: args.dedupe !== false });
+    return { schema: 'openmotion.pro-upscale-result.v1', ...manifest, manifestPath: path.join(outDir, 'upscale-manifest.json') };
+  }
+  if (name === 'openmotion_pro_inspect_run') {
+    if (!args.workDir) throw new Error('workDir is required');
+    const workDir = path.resolve(args.workDir); const rj = f => existsSync(path.join(workDir, f)) ? JSON.parse(readFileSync(path.join(workDir, f), 'utf8')) : null;
+    const manifest = rj('manifest.json'); const final = rj('qa-report-final.json') || rj('qa/qa-report.json');
+    if (!manifest && !final) throw new Error('no manifest.json or qa report in ' + workDir);
+    return { schema: 'openmotion.pro-inspect-run.v1', workDir, manifestPath: path.join(workDir, 'manifest.json'), output: manifest?.output ?? null,
+      qaSummary: final?.summary ?? manifest?.qa?.summary ?? null, qaPresets: final?.presets ?? null, qaIssues: (final?.frames || []).flatMap(f => (f.issues || []).map(i => ({ t: f.t, preset: f.preset, ...i }))),
+      accepted: manifest?.heal?.accepted ?? null, heal: manifest?.heal ?? null, preflight: manifest?.preflight ?? null, timings: manifest?.timings ?? null,
+      matting: manifest?.matting ?? null, velocity: manifest?.velocity ?? null, upscale: manifest?.upscale ?? null, config: manifest?.config ?? null };
+  }
+  if (name === 'openmotion_pro_render_clip') {
+    if (!args.video || !args.out) throw new Error('video and out are required');
+    const out = path.resolve(args.out); mkdirSync(path.dirname(out), { recursive: true });
+    const a = [path.join(HERE, 'openmotion-pro.mjs'), '--video', args.video, '--out', out];
+    for (const [key, flag] of [['audio', '--audio'], ['start', '--start'], ['duration', '--duration'], ['fps', '--fps'], ['width', '--width'], ['style', '--style'], ['preset', '--preset'], ['matting', '--matting'], ['velocity', '--velocity'],
+      ['slowmoFactor', '--slowmo-factor'], ['maxHeal', '--max-heal'], ['rim', '--rim'], ['customBg', '--custom-bg'], ['midTexture', '--mid-texture'], ['model', '--model'], ['workDir', '--work-dir']]) if (args[key] !== undefined && args[key] !== null) a.push(flag, String(args[key]));
+    if (args.upscale !== undefined && args.upscale !== null) a.push('--upscale', args.upscale === true ? 'auto' : args.upscale === false ? 'off' : String(args.upscale));
+    if (args.noDedupe) a.push('--no-dedupe'); if (args.noLetterbox) a.push('--no-letterbox'); if (args.losslessFrames) a.push('--lossless-frames'); if (args.preflight === false) a.push('--no-preflight');
+    const aux = (v, flag, base) => { if (v === undefined || v === null) return; if (typeof v === 'string') { a.push(flag, v); return; } const f = path.join(path.dirname(out), base + '.json'); writeFileSync(f, JSON.stringify(v, null, 1)); a.push(flag, f); };
+    aux(args.hud, '--hud', 'openmotion-hud'); aux(args.timeline, '--timeline', 'openmotion-timeline'); aux(args.velocityTimeline, '--velocity-timeline', 'openmotion-velocity-timeline');
+    const r = spawnSync(process.execPath, a, { encoding: 'utf8', stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 });
+    if (r.status !== 0) throw new Error('openmotion-pro failed (' + r.status + '): ' + String(r.stderr || r.stdout || '').slice(-1800));
+    const workDir = args.workDir ? path.resolve(args.workDir) : path.join(path.dirname(out), path.basename(out).replace(/\.mp4$/i, '') + '.work');
+    const manifestPath = path.join(workDir, 'manifest.json'); const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : null;
+    return { schema: 'openmotion.pro-render-clip.v1', out, workDir, manifestPath, accepted: manifest?.heal?.accepted ?? null, qa: manifest?.qa ?? null, timings: manifest?.timings ?? null,
+      preflight: manifest?.preflight ?? null, logsTail: String(r.stdout || '').slice(-1600) };
+  }
+  throw new Error('Unknown tool: ' + name);
 }
 
-async function serveStdio() {
+export async function serveStdio() {
   let buffer = '';
   for await (const chunk of process.stdin) {
     buffer += chunk.toString(); let index;
@@ -100,11 +199,13 @@ async function serveStdio() {
       if (method === 'notifications/initialized') continue;
       let response;
       try {
-        if (method === 'initialize') response = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'openmotion-pro', version: PRO_MCP_VERSION } };
+        if (method === 'initialize') response = { protocolVersion: '2024-11-05', capabilities: { tools: { listChanged: false }, resources: { listChanged: false } }, serverInfo: { name: 'openmotion-pro', version: PRO_MCP_VERSION } };
         else if (method === 'tools/list') response = { tools: PRO_MCP_TOOLS };
         else if (method === 'tools/call') { const output = await callProTool(params.name, params.arguments ?? {}); response = { content: [{ type: 'text', text: JSON.stringify(output) }], isError: false }; }
+        else if (method === 'resources/list') response = { resources: listHelp().map(t => ({ uri: 'openmotion://pro/help/' + t.slug, name: t.slug, title: t.title, description: t.excerpt, mimeType: 'text/markdown' })) };
+        else if (method === 'resources/read') { const uri = String(params.uri || ''); const slug = decodeURIComponent(uri.split('/').pop() || ''); const r = readHelp(slug); if (!r) throw new Error('help resource not found: ' + uri); response = { contents: [{ uri: 'openmotion://pro/help/' + r.slug, mimeType: 'text/markdown', text: r.text }] }; }
         else if (method === 'ping') response = {};
-        else { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found: ' + method } }) + '\n'); continue; }
+        else { if (id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found: ' + method } }) + '\n'); continue; }
       } catch (error) { response = { content: [{ type: 'text', text: String(error?.message ?? error) }], isError: true }; }
       if (id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: response }) + '\n');
     }
