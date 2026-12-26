@@ -938,3 +938,10 @@ V20 result (`cleanAnimeEdit`, `--no-letterbox`, fresh isnet matting after RIFE, 
 - Same hq2-1080.mp4 + timeline-v3 (45 frames, 1280x720), with PREflight+healer ENABLED and --rim 0.12, work5 caches: preflight accepted true (1 attempt), heal accepted true (1 iteration, overrides {}), final QA 8/8 PASS, issues []. PRO RUN ACCEPTED. Timings: preflightMs 10364, highRenderMs 39449 (1 call), qaMs 2418, totalMs 56602 (caches for matting/RIFE). Output quadra-hq12.mp4. So the clean blackend path works with standard preflight/healer on the clean window; healer no longer triggers because preflight passes. 
 - Note: rim 0.12 is still passed explicitly; presets default .25-.3, which on older window produced HARSH_CUTOUT. Next improvement is lowering rim default for cutout scenes or capping healer wrap boost on HARSH_CUTOUT (currently up to 3x, causes halo).
 
+
+## Stage 18.5: clean cutout result now on the default path
+
+- `openmotion-pro.mjs` scene HTML: default cutout rim changed from `o.rimIntensity ?? 0.3` to `Math.min(o.rimIntensity ?? 0.12, 0.12)` when no explicit `--rim` is passed (accepted look reproduced without manual rim).
+- `pro-healer.mjs`: HARSH_CUTOUT wrap boost capped at 1.25× (was up to 3×) and wrapSizeAdd capped at 0.012 (was 0.05); prevents the wrap halo from repeated heal iterations. Existing healer tests still pass.
+- Verified full DEFAULT auto path on hq2-1080.mp4 (30.4–31.9 s clean window), timeline-v3, work5 caches, NO --rim / NO --no-preflight: preflight accepted true (1 attempt, 20 503 ms), heal accepted true (1 iteration, overrides {}), final QA 8/8 PASS issues [], PRO RUN ACCEPTED. Timings: highRenderMs 43846 (1 call), qaMs 2695, totalMs 71916 (RIFE/matting cached); output quadra-hq13.mp4 (1280x720, 30fps, 45 frames, 1.5 s).
+- Tests: pro-healer + openmotion-pro 19 pass; typecheck:cloud pass.

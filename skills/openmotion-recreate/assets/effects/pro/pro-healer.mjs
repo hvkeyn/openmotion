@@ -28,8 +28,8 @@ export function healPresetOverrides(qaReport, currentOverrides = {}, { iteration
         o.barrelScale = round(Math.max(0.2, (o.barrelScale ?? 1) * 0.75));
         appliedRules.push({ preset, code, changes: { shakeScale: 0.75, zoomBulgeScale: 0.8, barrelScale: 0.75 }, why: 'frame border is dark or repeating under shake/zoom/distortion' });
       } else if (code === 'HARSH_CUTOUT') {
-        o.wrapIntensityMul = round(Math.min(3, (o.wrapIntensityMul ?? 1) * 1.25));
-        o.wrapSizeAdd = round(Math.min(0.05, (o.wrapSizeAdd ?? 0) + 0.006));
+        o.wrapIntensityMul = round(Math.min(1.25, (o.wrapIntensityMul ?? 1) * 1.25));
+        o.wrapSizeAdd = round(Math.min(0.012, (o.wrapSizeAdd ?? 0) + 0.006));
         appliedRules.push({ preset, code, changes: { wrapIntensityMul: 1.25, wrapSizeAdd: 0.006 }, why: 'edge contrast over the alpha boundary' });
       } else if (code === 'SHARPNESS_DROP') {
         // Sharpness loss in the final composite: kill camera/layer DOF first,

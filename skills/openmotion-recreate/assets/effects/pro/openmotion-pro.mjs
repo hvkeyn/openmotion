@@ -322,7 +322,7 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     '  // control data only for rim/wrap/selective sharpen; all pixels move by camera together.',
     '  if (MASK_ONLY) { o.bgParallaxScale = 1; o.fgScale = 1; o.fgOffset = [0, 0]; }',
     '  if (flow) { o.zoom = (o.zoom ?? 1) * flow.zoomScale; o.shakeX = (o.shakeX ?? 0) + flow.swipeX; o.shakeY = (o.shakeY ?? 0) + flow.swipeY; o.radialBlur = flow.radialBlur; }',
-    '  if (RIM_INTENSITY !== null) o.rimIntensity = RIM_INTENSITY; else if (HAS_MATTING) o.rimIntensity = o.rimIntensity ?? 0.3;',
+    '  if (RIM_INTENSITY !== null) o.rimIntensity = RIM_INTENSITY; else if (HAS_MATTING) o.rimIntensity = Math.min(o.rimIntensity ?? 0.12, 0.12);',
     '  if (depths) { if (o.depthStrength === undefined) o.depthStrength = 0.06; if (o.parallaxOffset === undefined) o.parallaxOffset = [-0.02, 0]; }',
     '  if (HUD && HUD.enabled) { drawHud(t); comp.setHudOverlay(hudCanvas); }',
     '  comp.render({ time: t, ...o, mix: HAS_MATTING ? 0 : (flow ? flow.mix : 1), maskOnly: MASK_ONLY });',
