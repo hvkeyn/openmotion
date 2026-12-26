@@ -205,7 +205,8 @@ const run = (cmd, args, opts = {}) => { const r = spawnSync(cmd, args, { encodin
 export function defaultRifePaths() {
   const home = process.env.RIFE_HOME || 'H:\\PROJECTS\\_tools\\rife-ncnn-vulkan\\rife-ncnn-vulkan-20221029-windows';
   const exe = process.env.RIFE_BIN || path.join(home, 'rife-ncnn-vulkan.exe');
-  const model = process.env.RIFE_MODEL || path.join(home, 'rife-v4.6');
+  const preferred425 = path.join(home, 'rife-v4.25');
+  const model = process.env.RIFE_MODEL || (existsSync(preferred425) ? preferred425 : path.join(home, 'rife-v4.6'));
   return { exe, model };
 }
 
