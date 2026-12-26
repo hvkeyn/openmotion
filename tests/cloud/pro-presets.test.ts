@@ -57,6 +57,11 @@ test('overrides work for the new presets via applyPresetOverrides and the third 
   assert.equal(base.scanlineStrength, applyPresetOverrides(base, {}).scanlineStrength, 'no override -> unchanged');
   const soft: any = PRO_PRESETS.softRomantic.evaluate(0.5, { width: 960, height: 540 }, { contrastMul: 1.5, exposureMul: 0.9 });
   assert.ok(soft.contrast > 0.25 && soft.exposure < 1);
+  const grainy: any = PRO_PRESETS.parallax25D.evaluate(0.5, { width: 960, height: 540 });
+  const clean: any = PRO_PRESETS.parallax25D.evaluate(0.5, { width: 960, height: 540 }, { grainAdd: 0 });
+  assert.ok(grainy.grain > 0, 'parallax look normally carries a little grain');
+  assert.equal(clean.grain, 0, 'grainAdd 0 removes synthetic grain from a finished master');
+  assert.equal(applyPresetOverrides({ grain: 0.02 }, { grainMul: 0 }).grain, 0);
 });
 
 test('style flag maps timeline entries to the themed preset and is validated', () => {

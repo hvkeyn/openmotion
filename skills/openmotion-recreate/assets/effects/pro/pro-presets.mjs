@@ -42,6 +42,11 @@ export function applyPresetOverrides(options, o = {}) {
   if (o.saturationMul !== undefined) out.saturation = (out.saturation ?? 1.05) * o.saturationMul;
   if (o.vignetteMul !== undefined) out.vignette = (out.vignette ?? 0.25) * o.vignetteMul;
   if (o.exposureMul !== undefined) out.exposure = (out.exposure ?? 1) * o.exposureMul;
+  // A finished master sometimes needs the animated look without any synthetic
+  // film grain: grainAdd/grainMul let a timeline switch it off per preset
+  // instead of baking noise into clean line art or causing bloom speckle.
+  if (o.grainMul !== undefined) out.grain = Math.max(0, (out.grain ?? 0) * o.grainMul);
+  if (o.grainAdd !== undefined) out.grain = Math.max(0, Number(o.grainAdd) || 0);
   for (const [k, f] of [['sharpenStrength', 'sharpenMul'], ['clarity', 'clarityMul'], ['halation', 'halationMul'], ['anamorphicStreak', 'anamorphicMul']]) if (o[f] !== undefined) out[k] = (out[k] ?? 0) * o[f];
   if (o.sharpenAdd !== undefined) out.sharpenStrength = (out.sharpenStrength ?? 0) + o.sharpenAdd;
   // Healing can disable DOF outright (SHARPNESS_DROP). Parallel to multiply-style
