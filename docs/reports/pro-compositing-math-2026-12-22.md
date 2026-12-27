@@ -987,3 +987,10 @@ V20 result (`cleanAnimeEdit`, `--no-letterbox`, fresh isnet matting after RIFE, 
 - pro-compositor liquid block rewritten: rootLum = lum*1.30+0.08 (silver root), tipMix=smoothstep(rootStart,rootEnd,down), emerald gradient map (deepE→midE→hiE by original luma), sheen travels on tip region; sheen folded into highlightMix. New uniforms uMaterialRootStart/uMaterialRootEnd, options materialRootStart/rootEnd (materialGrade rootStart/rootEnd).
 - Demo v7 config: rootStart .12 rootEnd .42 flowFreq 1.35 skew .25 speed 1.0 glow .45 targetSat .80 amount .95, same guided hair mask. QA ACCEPTED 8/8; preflight 23268, highRender 38295 (1 call), qa 2239, total 75753 (caches hit).
 - Frames .12/.5/.8 + sheet.
+
+## Stage 24: brighter silver roots + emerald tip halo (v8)
+
+- Reference frame located by ORB matching: l11zssfb42-hd.mp4 frame 228 at t=7.60 s (heroica shot lasts ~7.35–7.75 s). Reference shows silver-white hair with dark strands, emerald/bright-green tips and ear tufts, sunny gold background. Our night scene can only match the hair treatment.
+- pro-compositor liquid: rootLum = clamp(lum*1.55 + 0.12) (was lum*1.30 + .08) → white v mean measured .88 ref vs .78 v7; v8 ~.9. Added 8-tap soft emerald halo from uMaterialMask around tip region: finalCol += hiE * tipGlow * uMaterialGlow * 0.55 where tipGlow uses smoothstep(rootStart,rootEnd,down) * halo^2 * (1-hm). Gives light spill from dyed tips.
+- v8 output quadra-emerald-v8.mp4: QA ACCEPTED 8/8, issues []; preflight 22316, highRender 39982 (1 call), qa 2339, total 67900 (caches hit). Frames .12/.5 + sheet.
+- Remaining honest gap: reference background is bright golden-daylight and its ear tufts are green too; our clip is a night scene with brown animal ears (separate material) and dark cold background. Tone match of hair (white/emerald) now close; whole-scene brightness would need a daylight plate/exposure grade.

@@ -374,7 +374,7 @@ void main() {
       float lum = clamp(dot(origMat, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
       float down = 1.0 - uv.y;
       float tipMix = smoothstep(uMaterialRootStart, uMaterialRootEnd, down);
-      float rootLum = clamp(lum * 1.30 + 0.08, 0.0, 1.0);
+      float rootLum = clamp(lum * 1.55 + 0.12, 0.0, 1.0);
       vec3 rootCol = vec3(rootLum * 0.93, rootLum * 0.98, rootLum * 1.02);
       float phase = fract(down * uMaterialFlowFreq + uv.x * uMaterialFlowSkew - uTime * uMaterialFlowSpeed);
       float band = smoothstep(0.0, 0.10, phase) * (1.0 - smoothstep(0.22, 0.62, phase));
@@ -392,6 +392,14 @@ void main() {
       tipCol += hiE * sheen * uMaterialGlow * (0.12 + 0.30 * lum);
       vec3 recol = mix(rootCol, tipCol, tipMix);
       finalCol = mix(origMat, recol, clamp(hm * uMaterialAmount, 0.0, 1.0));
+      if (uHasMaterialMask > 0.5) {
+        // Soft emerald halo around the coloured tips (outside the mask), like backlit dye.
+        float halo = 0.0;
+        for (int gi = 0; gi < 8; gi++) { float ga = float(gi) * 0.785398; halo += texture(uMaterialMask, clamp(uv + vec2(cos(ga), sin(ga)) * (0.006 + 0.006 * tipMix), 0.0, 1.0)).r; }
+        halo /= 8.0;
+        float tipGlow = smoothstep(uMaterialRootStart, uMaterialRootEnd, down) * pow(clamp(halo, 0.0, 1.0), 2.0) * (1.0 - clamp(hm, 0.0, 1.0));
+        finalCol += hiE * tipGlow * uMaterialGlow * 0.55;
+      }
     } else {
       float fw = uTime * uMaterialFlowSpeed;
       float wave = sin((uv.y * uMaterialFlowFreq + uv.x * uMaterialFlowSkew - fw) * 6.2831853);
