@@ -1008,3 +1008,10 @@ V20 result (`cleanAnimeEdit`, `--no-letterbox`, fresh isnet matting after RIFE, 
 - GrabCut seeded from hairmask4 inside foreground alpha (41 px dilation, 3 iterations) captured full hair incl. crown (mask5), but also leaked skin near eye/cheek. A bright-skin guard removed some but not all; v13/v14 still leaked.
 - Final: hairmask7 = max(hairmask4, hairmask6 * verticalTopWeight) where weight=clip((215 - y)/30,0,1) — namely use GrabCut expansion only in the top band for the original cap, keep the clean hairmask4 elsewhere. Preview frames 5/16/23 clean. v15 rendered, QA 8/8 ACCEPTED; timings preflight 33064, highRender 34956 (1 call), qa 2187, total 73884. Video quadra-emerald-v15.mp4, 24 frames, 0.8 s, 1280x720, 30fps.
 - Files: hairmask7-720.mp4; material-grade-hair.json mask=hairmask7-720.mp4.
+
+## Stage 27: ghost halo diagnosis — clean plate + alphaCrisp (v17)
+
+- Real cause of the visible "ghost silhouette around character": the custom-bg clean plate contained original hair/clothes because clean_plate used the incomplete birefnet alpha (it missed outer hair). Even with a crisp foreground, the residue showed behind the cutout.
+- Fix A (pro-compositor): new uniform uAlphaCrisp, shader helper crispA(a)=mix(a,smoothstep(.16,.72,a),uAlphaCrisp), applied to fa in final composite, compositeAt and bloomMaskAt. Option alphaCrisp (0..1) is read from materialGrade.alphaCrisp in buildSceneHtml and forwarded via options; demo uses .85. Keeps RGB untouched, just removes the broad semi-transparent fringe.
+- Fix B (bg plate): rebuild from work7/matting/frames with cover = (fg alpha>10 | hairmask7>8), dilate 51 px ellipse, cv2.inpaint radius 5 (INPAINT_TELEA) for all 24 frames → bgplate2-720.mp4. customBg now bgplate2-720.mp4.
+- v17 output quadra-emerald-v17.mp4: QA ACCEPTED 8/8 issues []. Timings: preflight 38689, highRender 38119 (1 call), qa 2098, total 82379. 24 frames, 0.8 s. Background clean, hair silhouette sharp; minor residual texture only from original source.
