@@ -48,6 +48,8 @@ export function parseProArgs(argv) {
     else if (a === '--dry-run') out.dryRun = true;
     else if (a === '--json') out.json = true;
     else if (a === '--no-preflight') out.preflight = false;
+    else if (a === '--smooth-cadence') out.smoothCadence = true;
+    else if (a === '--no-smooth-cadence') out.smoothCadence = false;
     else if (a === '--no-cache') out.noCache = true;
     else if (a === '--no-dedupe') out.noDedupe = true;
     else if (a === '--no-letterbox') out.noLetterbox = true;
@@ -112,7 +114,7 @@ export function buildRunConfig(args) {
     timeline: args.timeline ? path.resolve(args.timeline) : null, velocityTimeline: args.velocityTimeline ? path.resolve(args.velocityTimeline) : null,
     customBg: args.customBg ? path.resolve(args.customBg) : null, midTexture: args.midTexture ? path.resolve(args.midTexture) : null, rim: args.rim ?? null, hud: args.hud ? path.resolve(args.hud) : null,
     materialGrade: args.materialGrade ? path.resolve(args.materialGrade) : null,
-    dryRun: Boolean(args.dryRun), noCache: Boolean(args.noCache), noDedupe: Boolean(args.noDedupe), noLetterbox: Boolean(args.noLetterbox),
+    dryRun: Boolean(args.dryRun), noCache: Boolean(args.noCache), noDedupe: Boolean(args.noDedupe), noLetterbox: Boolean(args.noLetterbox), smoothCadence: args.smoothCadence !== false,
     losslessFrames: Boolean(args.losslessFrames), outCrf: args.outCrf ?? 18, preflight: args.preflight !== false };
 }
 
@@ -457,14 +459,14 @@ export async function runPipeline(config) {
     } else vt = buildDefaultTimeline(Number(probe?.format?.duration || 3));
     const rifeSig = rifeCacheSignature({ video: fileSig(videoForUpscale), fps, width, slowmoFactor: config.slowmoFactor ?? 0.3, dedup: DEFAULT_DEDUP_THRESHOLD,
       dedupe: !config.noDedupe, minRampGap: 1.2, ...RIFE_RAMP_PACING, maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, factor: 4, intermediateLossless: losslessIntermediate,
-      preserveOutsideRamps: Boolean(vt.preserveOutsideRamps),
+      preserveOutsideRamps: Boolean(vt.preserveOutsideRamps), smoothCadence: Boolean(config.smoothCadence),
       peaks: (vt.timeline || []).map(e => e.preset + ':' + e.peak).join(',') });
     const rifeDir = path.join(workDir, 'retime'), rifePlan = path.join(rifeDir, 'rife-plan.json');
     if (cache.rifeSig === rifeSig && existsSync(path.join(rifeDir, 'retimed.mp4')) && existsSync(rifePlan)) velocityInfo = JSON.parse(readFileSync(rifePlan, 'utf8'));
     else {
       const r = await retimeWithRife({ video: videoForUpscale, audioTimeline: vt, outDir: rifeDir, fps, slowmoFactor: config.slowmoFactor ?? 0.3,
         dedupThreshold: DEFAULT_DEDUP_THRESHOLD, dedupe: !config.noDedupe, factor: 4, maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, intermediateLossless: losslessIntermediate,
-        preserveOutsideRamps: Boolean(vt.preserveOutsideRamps), ffmpeg });
+        preserveOutsideRamps: Boolean(vt.preserveOutsideRamps), smoothCadence: Boolean(config.smoothCadence), ffmpeg });
       velocityInfo = r.plan; cache.rifeSig = rifeSig; writeFileSync(cacheFile, JSON.stringify(cache, null, 1));
       console.log(`RIFE retime: ${r.frameCount} frames, unique ${r.uniqueFrames}, duplicates ${r.duplicateFrames}, pool ${r.poolCount}`);
     }

@@ -26,3 +26,7 @@ For a single-clip hero shot use CLI `openmotion-pro.mjs` directly (via MCP `open
 `--material-grade <json>` adds a display-space HSV key (`hueCenter/hueWidth/satMin/valMin/valMax`) and optional image/video `mask` (white = recolour, `maskInvert`), then blends the material to `targetHue` (0.42 emerald) / `targetSat` / `valueMul` with an animated flowing wave (`flowHue`, `flowFreq`, `flowSkew`, `flowSpeed`, `glow`). Foreground alpha confines the effect to the cutout when matting is active; HUD is applied afterwards and stays untouched. Example config and a heuristic hair mask live beside the research artifacts `quadra-hq/material-grade-hair.json` + `hairmask-720.mp4`; demo output `quadra-emerald-v2.mp4`.
 
 Use a proper grayscale hair/object mask (SAM2, video matte, hand-painted) for production; the included mask selects the brightest bangs/side locks only (HSV+alpha heuristic).
+
+## Twixtor-style smooth cadence
+
+`--velocity auto` defaults to RIFE `smoothCadence` (Twixtor-like): duplicate-frame gaps are interpolated continuously instead of holding until the next unique frame. Use `--no-smooth-cadence` for intentional animation holds. For a fluid 60 fps slow-mo use `--fps 60 --velocity auto` (slowmoFactor .3) on a 25 fps or 30 fps source. `maxFlowMae` (default .042) remains the guard for big jump cuts.

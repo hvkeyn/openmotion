@@ -272,3 +272,18 @@ test('material grade CLI + scene wiring for selective animated recolour', () => 
   assert.ok(html.includes('o.materialTargetHue = mg.targetHue'));
   assert.ok(html.includes('o.materialFlowSpeed = mg.flowSpeed'));
 });
+
+test('smoothCadence interpolates continuously across a multi-frame duplicate gap', async () => {
+  const { poolIndexForSourceFrame } = await import('../../skills/openmotion-recreate/assets/effects/pro/rife-velocity.mjs');
+  const sparse = [0, 2, 4]; const poolCount = 9;
+  assert.equal(poolIndexForSourceFrame(1, sparse, poolCount), 0, 'default still holds duplicate gap');
+  const a = poolIndexForSourceFrame(1, sparse, poolCount, true);
+  const b = poolIndexForSourceFrame(1.5, sparse, poolCount, true);
+  const c = poolIndexForSourceFrame(1.99, sparse, poolCount, true);
+  assert.ok(a > 0 && a < b && b < c && c < poolIndexForSourceFrame(2, sparse, poolCount, true), 'smoothCadence position advances monotonically');
+  const args = parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--smooth-cadence']);
+  assert.equal(args.smoothCadence, true);
+  assert.equal(buildRunConfig(args).smoothCadence, true);
+  assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4'])).smoothCadence, true, 'smooth cadence is the default (Twixtor-style)');
+  assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--no-smooth-cadence'])).smoothCadence, false);
+});

@@ -89,3 +89,22 @@ Demo files: `H:/PROJECTS/_research/pro-demo/quadra-hq/material-grade-hair.json`,
 Demo settings: amount .94, hueCenter .075, hueWidth .06, targetHue .42, targetSat .78, flowHue .055, flowFreq 2.4, flowSkew .8, flowSpeed .30, glow .35; timeline-v3 at 1.16 s (ends on hardImpact, no dark dreamyAnime tail); final QA 8/8 PASS, accepted true, 36 frames, 1280×720, 30 fps, 1.2 s.
 
 Caveat: the supplied demo hair mask is an automatic HSV+alpha heuristic (`hue .03–.115`, sat > .17, foreground alpha > .6), so it selects the bright front hair/side locks and leaves some blonde hair unselected (and a small portion near the brow). It is a scaffold for the grade, not a replacement for a proper hair segmentation mask. Supply a better grayscale/alpha hair mask (SAM2/video segmentation or hand-painted matte) for production; the shader requires no code changes.
+
+## Twixtor reference: Coub 3e40kq “Synesthesia” (2024-03-29)
+
+- Metadata: 10.0 s, original big 1280×560; reachable share copy `coub.com/media/share/3e40kq.mp4` is 640×280, 25 fps, 250 frames; audio 1.28 MB. Old `attachments-cdn.s.coub.com` URLs return NXDOMAIN, the share URL is the working path.
+- 16 scene hits (FFmpeg scene > .25); shots ≈0.64 s; 16 tight close-ups with pastel green/gold/teal lighting. 6 slowest clean shots were measured: 4.44–5.64 s is the slowest continuous shot (30 frames): mean grey frame MAE 7.05‰, jerk 2.91‰, 0 duplicates by dedupeGrayFrames(.003). This is the Twixtor test window.
+- Reference tells: long close-ups of hair/face in slow motion; hair strands move over a still/slow background; no visible shimmer, no hard stroboscopic background; color is graded soft pastel; each shot lasts a fixed 16-frame beat (~.64 s).
+
+### Our RIFE test on this shot
+
+Cut `H:/PROJECTS/_research/pro-demo/twix-test/shot-25fps.mp4` (1.2 s, 30 frames @25 fps). Tested RIFE v4.25 at 60 fps: (A) no slowmo timeline and (B) timeline hardImpact peak .64 intensity .9, slowmoFactor .3, factor 8.
+
+Bug found before fix: with 25 fps source and 60 fps output, 72 output frames had 43 frames that dedupeGrayFrames(.003) called duplicates; plan was all `pool-exact` (no blending across the multi-frame duplicate gap) → visible cadence stutter. `poolIndexForSourceFrame` held the previous unique frame for gap >1 by design.
+
+New option `smoothCadence` (default ON in openmotion-pro, off only with `--no-smooth-cadence`; added to rife plan and cache signature; MCP render_clip flag `smoothCadence`):
+- steady 25→60: 72 frames = 72 (14 pool-exact, 58 pool-blend), mean MAE 2.99‰, jerk 2.63‰ (was 4.35‰ with hold; −40%).
+- slow-mo 0.3×, factor 8: 72 frames = 72 (9 pool-exact, 63 pool-blend), jerk 1.90‰ (was 4.20‰; −55%). Near-duplicates by .003 heuristic 34 (down from 43; this heuristic also counts genuinely very slow frames, so pool-blend is the better cadence evidence).
+- Visual sheet around the slowmo peak: `H:/PROJECTS/_research/pro-demo/twix-test/rife-slowmo-sheet.jpg` — clean silhouettes, no visible morph at 0.02 s steps.
+- E2E smoke: `openmotion-pro --video shot-25fps.mp4 --fps 60 --width 640 --matting none --velocity auto --smooth-cadence --no-preflight --max-heal 1` ran (exit 0), plan smoothCadence true, 63 pool-blend; source 640×280 re-encode did not pass QA (expected for a smoke-only low-res source) — this is not a deliverable, only wiring proof.
+- Practical recipe: for Twixtor-style source use `--velocity auto [--smooth-cadence default] --fps 60 --width 1280+`; for 25→30/60 use factor 8 in a low-res test (openmotion-pro keeps factor 4; pool blending still made 58/72 blended frames at 25→60). `maxFlowMae` bypass remains the guard for big jump hits; keep it at .042 for clean smooth shots and lower it for flickering fast poses.

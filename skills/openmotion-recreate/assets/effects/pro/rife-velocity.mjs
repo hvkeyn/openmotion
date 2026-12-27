@@ -181,7 +181,7 @@ export function rifeCacheSignature(input) {
  * that gap across the RIFE pair would morph toward the next unrelated pose. Hold it
  * until the next unique frame arrives. The caller blends floor/ceil with the fractional
  * part; never round, otherwise 1080p cadence collapses to 0,0,0,1,1,1. */
-export function poolIndexForSourceFrame(sourceFrame, uniqueIndices, poolCount) {
+export function poolIndexForSourceFrame(sourceFrame, uniqueIndices, poolCount, smoothCadence = false) {
   if (!uniqueIndices?.length) return 0;
   if (sourceFrame <= uniqueIndices[0]) return 0;
   const last = uniqueIndices[uniqueIndices.length - 1];
@@ -189,7 +189,9 @@ export function poolIndexForSourceFrame(sourceFrame, uniqueIndices, poolCount) {
   let j = 0; while (j < uniqueIndices.length - 2 && uniqueIndices[j + 1] <= sourceFrame) j++;
   const a = uniqueIndices[j], b = uniqueIndices[j + 1], f = (sourceFrame - a) / Math.max(1e-9, b - a);
   const factor = (poolCount - 1) / Math.max(1, uniqueIndices.length - 1);
-  const pos = (b - a > 1) ? j * factor : (j + f) * factor;
+  // smoothCadence: Twixtor/fps-conversion mode — blend across a multi-frame duplicate gap.
+  // Default keeps the conservative hold used when duplicated source frames are intentional.
+  const pos = (!smoothCadence && b - a > 1) ? j * factor : (j + f) * factor;
   return Math.max(0, Math.min(poolCount - 1, pos));
 }
 
@@ -221,7 +223,7 @@ async function writePoolSample(poolDir, pool, position, dest) {
 }
 
 /** Full RIFE retime: dedupe -> v4.6 Vulkan interpolation -> beat curve -> integral sampling -> frames + mp4. */
-export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, slowmoFactor = 0.3, dedupThreshold = DEFAULT_DEDUP_THRESHOLD, dedupe = true, factor = 4, maxFlowMae = DEFAULT_MAX_FLOW_MAE, intermediateLossless = false, preserveOutsideRamps = false,
+export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, slowmoFactor = 0.3, dedupThreshold = DEFAULT_DEDUP_THRESHOLD, dedupe = true, factor = 4, maxFlowMae = DEFAULT_MAX_FLOW_MAE, intermediateLossless = false, preserveOutsideRamps = false, smoothCadence = false,
   rifeExe = defaultRifePaths().exe, model = defaultRifePaths().model, ffmpeg = process.env.HYPERFRAMES_FFMPEG_PATH || 'ffmpeg' }) {
   mkdirSync(outDir, { recursive: true });
   const srcDir = path.join(outDir, 'src'), uniqueDir = path.join(outDir, 'unique'), poolDir = path.join(outDir, 'pool'), frameDir = path.join(outDir, 'frames');
@@ -248,7 +250,7 @@ export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, s
   for (let k = 0; k < frameCount; k++) {
     const point = curve.keypoints[Math.min(k, curve.keypoints.length - 1)];
     const sourceFrame = Math.min(frameCount - 1, point.sourceTime * fps);
-    const poolPos = nU > 1 ? poolIndexForSourceFrame(sourceFrame, dedup.unique, pool.length) : 0;
+    const poolPos = nU > 1 ? poolIndexForSourceFrame(sourceFrame, dedup.unique, pool.length, smoothCadence) : 0;
     const dest = path.join(frameDir, `frame-${String(k + 1).padStart(4, '0')}.png`);
     // Stage 23: selective RIFE. Outside authored smooth-camera ramp windows
     // use the untouched source frame instead of a pool sample (even at 1.0x).
@@ -283,7 +285,7 @@ export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, s
   // compressed again before ProCompositor and the final delivery encode.
   run(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-framerate', String(fps), '-i', path.join(frameDir, 'frame-%04d.png'),
     '-c:v', 'libx264', '-preset', 'veryfast', ...(intermediateLossless ? ['-crf', '0', '-pix_fmt', 'yuv444p'] : ['-pix_fmt', 'yuv420p', '-crf', '18']), '-an', retimedVideo]);
-  const plan = { schema: RIFE_PLAN_SCHEMA, fps, slowmoFactor, whipFactor: curve.whipFactor, baselineSpeed: curve.baselineSpeed, rampFrames: curve.rampFrames, rampWindows: curve.rampWindows, preserveOutsideRamps: keepOnlyRamps, dedupThreshold, dedupe, maxFlowMae, intermediateLossless, originalOutsideRampFrames: schedule.filter(s => s.sampleKind === 'original-outside-ramp').length, largeMotionBypassFrames: schedule.filter(s => s.sampleKind === 'large-motion-bypass').length, minRampGap: curve.minRampGap, factor,
+  const plan = { schema: RIFE_PLAN_SCHEMA, fps, slowmoFactor, whipFactor: curve.whipFactor, baselineSpeed: curve.baselineSpeed, rampFrames: curve.rampFrames, rampWindows: curve.rampWindows, preserveOutsideRamps: keepOnlyRamps, dedupThreshold, dedupe, maxFlowMae, intermediateLossless, smoothCadence, originalOutsideRampFrames: schedule.filter(s => s.sampleKind === 'original-outside-ramp').length, largeMotionBypassFrames: schedule.filter(s => s.sampleKind === 'large-motion-bypass').length, minRampGap: curve.minRampGap, factor,
     sourceFrames: frameCount, uniqueFrames: nU, duplicateFrames: dedup.duplicates, poolCount: pool.length, peaks: curve.peaks, schedule, curve: curve.keypoints };
   writeFileSync(path.join(outDir, 'rife-plan.json'), JSON.stringify(plan, null, 1));
   writeFileSync(path.join(outDir, 'rife-timeline.json'), JSON.stringify(curve, null, 1));
@@ -297,7 +299,7 @@ async function main() {
   const timelinePath = value('--audio-timeline');
   const timeline = timelinePath ? JSON.parse(readFileSync(timelinePath, 'utf8')) : [];
   const result = await retimeWithRife({ video: path.resolve(video), audioTimeline: timeline, outDir: path.resolve(value('--out')), fps: Number(value('--fps') || 30),
-    slowmoFactor: Number(value('--slowmo-factor') || 0.3), dedupThreshold: Number(value('--dedup-threshold') || DEFAULT_DEDUP_THRESHOLD), dedupe: !args.includes('--no-dedupe'), factor: Number(value('--factor') || 4), maxFlowMae: Number(value('--max-flow-mae') || DEFAULT_MAX_FLOW_MAE), preserveOutsideRamps: args.includes('--preserve-outside-ramps'),
+    slowmoFactor: Number(value('--slowmo-factor') || 0.3), dedupThreshold: Number(value('--dedup-threshold') || DEFAULT_DEDUP_THRESHOLD), dedupe: !args.includes('--no-dedupe'), factor: Number(value('--factor') || 4), maxFlowMae: Number(value('--max-flow-mae') || DEFAULT_MAX_FLOW_MAE), preserveOutsideRamps: args.includes('--preserve-outside-ramps'), smoothCadence: args.includes('--smooth-cadence'),
     ...(value('--rife') ? { rifeExe: value('--rife') } : {}), ...(value('--model') ? { model: value('--model') } : {}) });
   console.log(`RIFE: ${result.frameCount} frames, unique ${result.uniqueFrames}, duplicates ${result.duplicateFrames}, pool ${result.poolCount} -> ${result.retimedVideo}`);
 }
