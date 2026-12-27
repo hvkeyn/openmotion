@@ -1001,3 +1001,10 @@ V20 result (`cleanAnimeEdit`, `--no-letterbox`, fresh isnet matting after RIFE, 
 - Fix: timeline-v6 (0.8 s, smoothFlow 0–.4 → parallax25D .4–.8, no hardImpact; parallax has chroma=0 distort=0 at 1.05 equivalent). Rendered in work7 (24 frames). Built hairmask4-720 from the exact work7/matting/frames + fg after render cache finalization; material config mask=hairmask4-720.mp4. No skin guard needed on this clean segment (skin guard h<.047 caused blocky holes on the noisy work6 frames).
 - v12 output `quadra-emerald-v12.mp4`: 24 frames, 1280x720, 30 fps, 0.80 s. QA ACCEPTED 8/8 issues []; preflight 53174, highRender 68131 (1 call), qa 4724, total 131532 (RIFE/matting cached). Visual at .12/.5/.75: sharp layer, silver roots → emerald tips, no ghost/holes/skin leak.
 - Key rule: material masks MUST be generated from the exact workDir frames after RIFE retime + matting, never from the source clip or a previous workDir.
+
+## Stage 26: full hair coverage incl. original hair volume/cap + skin guard (v15)
+
+- User clarification: the big golden cap outside our material mask is original hair (not ears). Diagnosis at work7 frame 5: fg alpha covers 27.8% of frame, hairmask4 only 9.1%; 18.8% is foreground without mask (face/clothes + outer hair).
+- GrabCut seeded from hairmask4 inside foreground alpha (41 px dilation, 3 iterations) captured full hair incl. crown (mask5), but also leaked skin near eye/cheek. A bright-skin guard removed some but not all; v13/v14 still leaked.
+- Final: hairmask7 = max(hairmask4, hairmask6 * verticalTopWeight) where weight=clip((215 - y)/30,0,1) — namely use GrabCut expansion only in the top band for the original cap, keep the clean hairmask4 elsewhere. Preview frames 5/16/23 clean. v15 rendered, QA 8/8 ACCEPTED; timings preflight 33064, highRender 34956 (1 call), qa 2187, total 73884. Video quadra-emerald-v15.mp4, 24 frames, 0.8 s, 1280x720, 30fps.
+- Files: hairmask7-720.mp4; material-grade-hair.json mask=hairmask7-720.mp4.
