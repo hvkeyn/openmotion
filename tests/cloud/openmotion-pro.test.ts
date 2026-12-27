@@ -265,12 +265,13 @@ test('material grade CLI + scene wiring for selective animated recolour', () => 
   assert.equal(args.materialGrade, 'hair.json');
   assert.equal(buildRunConfig(args).materialGrade, path.resolve('hair.json'));
   const html = buildSceneHtml({ timeline: [], overrides: {}, fps: 30, frames: 2, width: 64, height: 64, duration: 0.066, hasMatting: false,
-    materialGrade: { amount: 0.94, targetHue: 0.42, valueLift: 0.24, flowHue: 0.055, flowSpeed: 0.3 }, materialMask: 'pro/hair.png', materialMaskSeq: false });
+    materialGrade: { amount: 0.94, targetHue: 0.42, valueLift: 0.24, stream: 0.8, flowHue: 0.055, flowSpeed: 0.3 }, materialMask: 'pro/hair.png', materialMaskSeq: false });
   assert.ok(html.includes('const MATERIAL_GRADE ='));
   assert.ok(html.includes('const MATERIAL_MASK = "pro/hair.png"'));
   assert.ok(html.includes('comp.setMaterialMask(materialMaskImg)'));
   assert.ok(html.includes('o.materialTargetHue = mg.targetHue'));
   assert.ok(html.includes('o.materialValueLift = mg.valueLift'));
+  assert.ok(html.includes('o.materialStream = mg.stream'));
   assert.ok(html.includes('o.materialFlowSpeed = mg.flowSpeed'));
 });
 

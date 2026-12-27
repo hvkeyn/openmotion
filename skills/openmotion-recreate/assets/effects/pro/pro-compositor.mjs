@@ -105,7 +105,7 @@ uniform vec3 uRimTint;
 uniform float uSharpenStrength, uClarity, uHalation, uAnamorphicStreak, uGlitchAmount, uRgbSplitDir, uZoomBlurStrength, uSpinBlurAngle, uLetterboxRatio, uColorLutPreset, uRadialBlur;
 uniform sampler2D uDepth, uHud, uMaterialMask;
 uniform float uHasMaterialMask, uMaterialAmount, uMaterialHueCenter, uMaterialHueWidth, uMaterialSatMin, uMaterialValMin, uMaterialValMax;
-uniform float uMaterialTargetHue, uMaterialTargetSat, uMaterialValueMul, uMaterialValueLift, uMaterialFlowHue, uMaterialFlowFreq, uMaterialFlowSkew, uMaterialFlowSpeed, uMaterialGlow, uMaterialMaskInvert, uMaterialLiquid, uMaterialRootStart, uMaterialRootEnd;
+uniform float uMaterialTargetHue, uMaterialTargetSat, uMaterialValueMul, uMaterialValueLift, uMaterialFlowHue, uMaterialFlowFreq, uMaterialFlowSkew, uMaterialFlowSpeed, uMaterialGlow, uMaterialStream, uMaterialMaskInvert, uMaterialLiquid, uMaterialRootStart, uMaterialRootEnd;
 uniform float uAlphaCrisp;
 uniform float uHasDepth, uDepthStrength, uDofFocusDistance, uDebandStrength, uHasHud;
 uniform vec2 uParallaxOffset, uHudShake, uHudParallaxOffset;
@@ -385,6 +385,9 @@ void main() {
       float phase = fract(down * uMaterialFlowFreq + uv.x * uMaterialFlowSkew - uTime * uMaterialFlowSpeed);
       float band = smoothstep(0.0, 0.10, phase) * (1.0 - smoothstep(0.22, 0.62, phase));
       float sheen = pow(band, 1.5) * tipMix;
+      float streamBand = smoothstep(0.0, 0.16, phase) * (1.0 - smoothstep(0.28, 0.84, phase));
+      float streamGlow = pow(streamBand, 1.5) * tipMix * uMaterialStream;
+      vec3 streamCol = hsv2rgb(vec3(fract(uMaterialTargetHue - 0.05), clamp(uMaterialTargetSat + 0.10, 0.0, 1.0), 1.0));
       vec3 deepE = vec3(0.006, 0.040, 0.028);
       vec3 midE = hsv2rgb(vec3(fract(uMaterialTargetHue), clamp(uMaterialTargetSat + 0.08, 0.0, 1.0), 0.52 + 0.10 * band));
       vec3 hiE = vec3(0.62, 1.0, 0.78);
@@ -396,8 +399,11 @@ void main() {
       float grayE = dot(tipCol, vec3(0.2126, 0.7152, 0.0722));
       tipCol = mix(vec3(grayE), tipCol, clamp(uMaterialTargetSat + 0.22, 0.0, 1.0));
       tipCol += hiE * sheen * uMaterialGlow * (0.12 + 0.30 * lum);
+      vec3 streamTone = streamCol * (0.45 + 0.75 * lumLifted);
+      tipCol = mix(tipCol, streamTone, clamp(streamGlow * 0.85, 0.0, 1.0));
       vec3 recol = mix(rootCol, tipCol, tipMix);
       finalCol = mix(origMat, recol, clamp(hm * uMaterialAmount, 0.0, 1.0));
+      finalCol += streamCol * streamGlow * hm * uMaterialAmount * 0.06;
       if (uHasMaterialMask > 0.5) {
         // Soft emerald halo around the coloured tips (outside the mask), like backlit dye.
         float halo = 0.0;
@@ -600,7 +606,7 @@ export class ProCompositor {
       debandStrength = 0, depthStrength = 0, parallaxOffset = [0, 0], hudParallaxScale = 1.035, hudParallaxOffset = [0, 0],
       materialAmount = 0, materialHueCenter = 0.08, materialHueWidth = 0.05, materialSatMin = 0.10, materialValMin = 0.12, materialValMax = 0.95,
       materialTargetHue = 0.42, materialTargetSat = 0.7, materialValueMul = 1.0, materialValueLift = 0.0, materialFlowHue = 0.04, materialFlowFreq = 2.0, materialFlowSkew = 0.5,
-      materialFlowSpeed = 0.22, materialGlow = 0.3, materialMaskInvert = false, materialLiquid = false, materialRootStart = 0.12, materialRootEnd = 0.42, alphaCrisp = 0 } = options;
+      materialFlowSpeed = 0.22, materialGlow = 0.3, materialStream = 0.0, materialMaskInvert = false, materialLiquid = false, materialRootStart = 0.12, materialRootEnd = 0.42, alphaCrisp = 0 } = options;
     const LUT = { none: 0, tealOrange: 1, bleachBypass: 2, goldenHour: 3, coldSteel: 4, vibrantAnime: 5 };
     const lutIndex = typeof options.colorLutPreset === 'string' ? (LUT[options.colorLutPreset] ?? 0) : Number(options.colorLutPreset ?? 0);
     // Z-depth to defocus: pro-math.depthOfFieldPx(depth, focus, aperture), clamped to blurRadius px.
@@ -685,7 +691,7 @@ export class ProCompositor {
     gl.uniform1f(f.uMaterialSatMin, materialSatMin); gl.uniform1f(f.uMaterialValMin, materialValMin); gl.uniform1f(f.uMaterialValMax, materialValMax);
     gl.uniform1f(f.uMaterialTargetHue, materialTargetHue); gl.uniform1f(f.uMaterialTargetSat, materialTargetSat); gl.uniform1f(f.uMaterialValueMul, materialValueMul); gl.uniform1f(f.uMaterialValueLift, materialValueLift);
     gl.uniform1f(f.uMaterialFlowHue, materialFlowHue); gl.uniform1f(f.uMaterialFlowFreq, materialFlowFreq); gl.uniform1f(f.uMaterialFlowSkew, materialFlowSkew);
-    gl.uniform1f(f.uMaterialFlowSpeed, materialFlowSpeed); gl.uniform1f(f.uMaterialGlow, materialGlow); gl.uniform1f(f.uMaterialMaskInvert, materialMaskInvert ? 1 : 0); gl.uniform1f(f.uMaterialLiquid, materialLiquid ? 1 : 0); gl.uniform1f(f.uMaterialRootStart, materialRootStart); gl.uniform1f(f.uMaterialRootEnd, materialRootEnd); gl.uniform1f(f.uAlphaCrisp, alphaCrisp);
+    gl.uniform1f(f.uMaterialFlowSpeed, materialFlowSpeed); gl.uniform1f(f.uMaterialGlow, materialGlow); gl.uniform1f(f.uMaterialStream, materialStream); gl.uniform1f(f.uMaterialMaskInvert, materialMaskInvert ? 1 : 0); gl.uniform1f(f.uMaterialLiquid, materialLiquid ? 1 : 0); gl.uniform1f(f.uMaterialRootStart, materialRootStart); gl.uniform1f(f.uMaterialRootEnd, materialRootEnd); gl.uniform1f(f.uAlphaCrisp, alphaCrisp);
     gl.uniform1f(f.uHasDepth, this.hasDepth && this.tex[4] ? 1 : 0); gl.uniform1f(f.uDepthStrength, this.hasDepth ? depthStrength : 0);
     gl.uniform2f(f.uParallaxOffset, parallaxOffset[0], parallaxOffset[1]); gl.uniform1f(f.uDofFocusDistance, dofFocusDistance);
     gl.uniform1f(f.uHasHud, this.hasHud && this.tex[5] ? 1 : 0); gl.uniform2f(f.uHudShake, shakeX * 0.35, shakeY * 0.35);
