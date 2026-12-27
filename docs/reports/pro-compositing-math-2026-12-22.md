@@ -980,3 +980,10 @@ V20 result (`cleanAnimeEdit`, `--no-letterbox`, fresh isnet matting after RIFE, 
 - Demo mask iteration: hairmask2 (s>.06 → then hue>.035 fix to remove a cheek highlight leak) with 5×5 closing, components>=300, guided filter r7 eps1e-3, blur1.1. Note: remaining orange-brown accent shapes are animal ears, not hair.
 - Final demo `quadra-emerald-v6.mp4` 1.16 s timeline work6 caches, liquid config: mode liquid, amount .95, targetHue .43, targetSat .74, valueMul 1.0, flowFreq .9, flowSkew .35, flowSpeed .9, glow .5. QA ACCEPTED 8/8 issues []; preflight 18306 ms, highRender 34316 ms (1 call), qa 2478, total 59454 ms (matting/RIFE cached). Frames .05 .12 .3 .5 .8 .95 + sheet saved beside quadra-hq.
 - Toned sheen after first liquid attempt: highlightMix = smoothstep(.65,.96,lum)*.38 + sheen*(.14+.20*lum); sheen add glow*(.10+.30*lum); valueMul range .90–1.20. First attempt washed crown white and leaked cheek; both fixed.
+
+## Stage 23: two-tone silver-root → emerald-tip liquid material
+
+- Reference screenshot from coub l11zssfb42: silver-white hair roots/bulk, emerald only as gradient into strands and tips, bright sunlit volume. v6 all-emerald and flat failed this.
+- pro-compositor liquid block rewritten: rootLum = lum*1.30+0.08 (silver root), tipMix=smoothstep(rootStart,rootEnd,down), emerald gradient map (deepE→midE→hiE by original luma), sheen travels on tip region; sheen folded into highlightMix. New uniforms uMaterialRootStart/uMaterialRootEnd, options materialRootStart/rootEnd (materialGrade rootStart/rootEnd).
+- Demo v7 config: rootStart .12 rootEnd .42 flowFreq 1.35 skew .25 speed 1.0 glow .45 targetSat .80 amount .95, same guided hair mask. QA ACCEPTED 8/8; preflight 23268, highRender 38295 (1 call), qa 2239, total 75753 (caches hit).
+- Frames .12/.5/.8 + sheet.
