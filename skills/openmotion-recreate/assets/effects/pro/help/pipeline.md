@@ -20,3 +20,9 @@ For a single-clip hero shot use CLI `openmotion-pro.mjs` directly (via MCP `open
 - `parallax25D`: zoom 1→1.12 (expoOut), bgParallaxScale .93, fgScale 1.08, fgOffset [0,.012], rim .25 (cutout scene now capped .12 by default); use it for foreground/background separation.
 - HUD: `hud: {enabled:true,theme:'endfield',title:'...',subtitle:'...'}` or `--hud hud.json`; title plates appear on drop/buildup sections. HUD is final display-space overlay (not subject to zoom, deband, grade).
 - RIFE: `--velocity auto` with hardImpact peaks (intensity ≥.75) creates 2.2× whip → 0.3× slowmo ramps; caches in `retime/`.
+
+## Selective material recolouring (emerald hair flow)
+
+`--material-grade <json>` adds a display-space HSV key (`hueCenter/hueWidth/satMin/valMin/valMax`) and optional image/video `mask` (white = recolour, `maskInvert`), then blends the material to `targetHue` (0.42 emerald) / `targetSat` / `valueMul` with an animated flowing wave (`flowHue`, `flowFreq`, `flowSkew`, `flowSpeed`, `glow`). Foreground alpha confines the effect to the cutout when matting is active; HUD is applied afterwards and stays untouched. Example config and a heuristic hair mask live beside the research artifacts `quadra-hq/material-grade-hair.json` + `hairmask-720.mp4`; demo output `quadra-emerald-v2.mp4`.
+
+Use a proper grayscale hair/object mask (SAM2, video matte, hand-painted) for production; the included mask selects the brightest bangs/side locks only (HSV+alpha heuristic).
