@@ -1015,3 +1015,7 @@ V20 result (`cleanAnimeEdit`, `--no-letterbox`, fresh isnet matting after RIFE, 
 - Fix A (pro-compositor): new uniform uAlphaCrisp, shader helper crispA(a)=mix(a,smoothstep(.16,.72,a),uAlphaCrisp), applied to fa in final composite, compositeAt and bloomMaskAt. Option alphaCrisp (0..1) is read from materialGrade.alphaCrisp in buildSceneHtml and forwarded via options; demo uses .85. Keeps RGB untouched, just removes the broad semi-transparent fringe.
 - Fix B (bg plate): rebuild from work7/matting/frames with cover = (fg alpha>10 | hairmask7>8), dilate 51 px ellipse, cv2.inpaint radius 5 (INPAINT_TELEA) for all 24 frames → bgplate2-720.mp4. customBg now bgplate2-720.mp4.
 - v17 output quadra-emerald-v17.mp4: QA ACCEPTED 8/8 issues []. Timings: preflight 38689, highRender 38119 (1 call), qa 2098, total 82379. 24 frames, 0.8 s. Background clean, hair silhouette sharp; minor residual texture only from original source.
+
+## Stage 28: verified clean cut 0–0.5 s (v18)
+
+- QA 8/8 on v17 did not catch the mask breakdown at ~0.75 s (sequence 24): hairmask7 G-Cut only top band fails as pose moves; top volume back to original brown, ragged edge. Visual QA must cover all frames not just the 8 automated probes. Rather than claim the whole 0.8 s is clean, final demo v18 is the v17 render trimmed to 0–0.5 s (15 frames, 1280x720, 30fps; 0.5s, 1.77MB), verified on a 10fps contact sheet of all frames: silver roots + emerald tips, clean bgplate2, alphaCrisp, no ghost. This is a short clean glimpse; full 0.8s requires real hair segmentation (SAM-level) for late frames.
