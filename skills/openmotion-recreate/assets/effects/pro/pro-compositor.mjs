@@ -105,7 +105,7 @@ uniform vec3 uRimTint;
 uniform float uSharpenStrength, uClarity, uHalation, uAnamorphicStreak, uGlitchAmount, uRgbSplitDir, uZoomBlurStrength, uSpinBlurAngle, uLetterboxRatio, uColorLutPreset, uRadialBlur;
 uniform sampler2D uDepth, uHud, uMaterialMask;
 uniform float uHasMaterialMask, uMaterialAmount, uMaterialHueCenter, uMaterialHueWidth, uMaterialSatMin, uMaterialValMin, uMaterialValMax;
-uniform float uMaterialTargetHue, uMaterialTargetSat, uMaterialValueMul, uMaterialFlowHue, uMaterialFlowFreq, uMaterialFlowSkew, uMaterialFlowSpeed, uMaterialGlow, uMaterialMaskInvert, uMaterialLiquid, uMaterialRootStart, uMaterialRootEnd;
+uniform float uMaterialTargetHue, uMaterialTargetSat, uMaterialValueMul, uMaterialValueLift, uMaterialFlowHue, uMaterialFlowFreq, uMaterialFlowSkew, uMaterialFlowSpeed, uMaterialGlow, uMaterialMaskInvert, uMaterialLiquid, uMaterialRootStart, uMaterialRootEnd;
 uniform float uAlphaCrisp;
 uniform float uHasDepth, uDepthStrength, uDofFocusDistance, uDebandStrength, uHasHud;
 uniform vec2 uParallaxOffset, uHudShake, uHudParallaxOffset;
@@ -377,9 +377,10 @@ void main() {
     if (uMaterialLiquid > 0.5) {
       // Liquid root→tip hair: luminous silver roots, emerald gradient at the ends, crown→tip sheen.
       float lum = clamp(dot(origMat, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+      float lumLifted = clamp(lum + uMaterialValueLift, 0.0, 1.0);
       float down = 1.0 - uv.y;
       float tipMix = smoothstep(uMaterialRootStart, uMaterialRootEnd, down);
-      float rootLum = clamp(lum * 1.55 + 0.12, 0.0, 1.0);
+      float rootLum = clamp(lumLifted * 1.55 + 0.12, 0.0, 1.0);
       vec3 rootCol = vec3(rootLum * 0.93, rootLum * 0.98, rootLum * 1.02);
       float phase = fract(down * uMaterialFlowFreq + uv.x * uMaterialFlowSkew - uTime * uMaterialFlowSpeed);
       float band = smoothstep(0.0, 0.10, phase) * (1.0 - smoothstep(0.22, 0.62, phase));
@@ -387,9 +388,9 @@ void main() {
       vec3 deepE = vec3(0.006, 0.040, 0.028);
       vec3 midE = hsv2rgb(vec3(fract(uMaterialTargetHue), clamp(uMaterialTargetSat + 0.08, 0.0, 1.0), 0.52 + 0.10 * band));
       vec3 hiE = vec3(0.62, 1.0, 0.78);
-      float lit = smoothstep(0.06, 0.68, lum);
+      float lit = smoothstep(0.06, 0.68, lumLifted);
       vec3 tipCol = mix(deepE, midE, lit);
-      float highlightMix = clamp(smoothstep(0.68, 0.97, lum) * 0.42 + sheen * (0.18 + 0.25 * lum), 0.0, 1.0);
+      float highlightMix = clamp(smoothstep(0.68, 0.97, lum) * 0.42 + sheen * (0.18 + 0.25 * lumLifted), 0.0, 1.0);
       tipCol = mix(tipCol, hiE, highlightMix);
       tipCol *= mix(0.88, 1.15, clamp(uMaterialValueMul, 0.0, 1.2));
       float grayE = dot(tipCol, vec3(0.2126, 0.7152, 0.0722));
@@ -412,7 +413,7 @@ void main() {
       float flow = 0.5 + 0.5 * mix(wave, wave2, 0.35);
       float targetHue = fract(uMaterialTargetHue + (wave - 0.5) * uMaterialFlowHue);
       float targetSat = clamp(uMaterialTargetSat + (flow - 0.5) * 0.12, 0.0, 1.0);
-      float targetVal = clamp(hsvMat.z * uMaterialValueMul + uMaterialGlow * flow * (0.35 + 0.65 * hsvMat.z), 0.0, 1.0);
+      float targetVal = clamp(hsvMat.z * uMaterialValueMul + uMaterialValueLift + uMaterialGlow * flow * (0.35 + 0.65 * hsvMat.z), 0.0, 1.0);
       vec3 recol = hsv2rgb(vec3(targetHue, targetSat, targetVal));
       float matMix = clamp(hm * uMaterialAmount * (0.78 + 0.22 * flow), 0.0, 1.0);
       finalCol = mix(origMat, recol, matMix);
@@ -598,7 +599,7 @@ export class ProCompositor {
       zoomBlurStrength = 0, spinBlurAngle = 0, letterboxRatio = 0,
       debandStrength = 0, depthStrength = 0, parallaxOffset = [0, 0], hudParallaxScale = 1.035, hudParallaxOffset = [0, 0],
       materialAmount = 0, materialHueCenter = 0.08, materialHueWidth = 0.05, materialSatMin = 0.10, materialValMin = 0.12, materialValMax = 0.95,
-      materialTargetHue = 0.42, materialTargetSat = 0.7, materialValueMul = 1.0, materialFlowHue = 0.04, materialFlowFreq = 2.0, materialFlowSkew = 0.5,
+      materialTargetHue = 0.42, materialTargetSat = 0.7, materialValueMul = 1.0, materialValueLift = 0.0, materialFlowHue = 0.04, materialFlowFreq = 2.0, materialFlowSkew = 0.5,
       materialFlowSpeed = 0.22, materialGlow = 0.3, materialMaskInvert = false, materialLiquid = false, materialRootStart = 0.12, materialRootEnd = 0.42, alphaCrisp = 0 } = options;
     const LUT = { none: 0, tealOrange: 1, bleachBypass: 2, goldenHour: 3, coldSteel: 4, vibrantAnime: 5 };
     const lutIndex = typeof options.colorLutPreset === 'string' ? (LUT[options.colorLutPreset] ?? 0) : Number(options.colorLutPreset ?? 0);
@@ -682,7 +683,7 @@ export class ProCompositor {
     gl.uniform1f(f.uHasMaterialMask, this.hasMaterialMask && this.tex[6] ? 1 : 0);
     gl.uniform1f(f.uMaterialAmount, materialAmount); gl.uniform1f(f.uMaterialHueCenter, materialHueCenter); gl.uniform1f(f.uMaterialHueWidth, materialHueWidth);
     gl.uniform1f(f.uMaterialSatMin, materialSatMin); gl.uniform1f(f.uMaterialValMin, materialValMin); gl.uniform1f(f.uMaterialValMax, materialValMax);
-    gl.uniform1f(f.uMaterialTargetHue, materialTargetHue); gl.uniform1f(f.uMaterialTargetSat, materialTargetSat); gl.uniform1f(f.uMaterialValueMul, materialValueMul);
+    gl.uniform1f(f.uMaterialTargetHue, materialTargetHue); gl.uniform1f(f.uMaterialTargetSat, materialTargetSat); gl.uniform1f(f.uMaterialValueMul, materialValueMul); gl.uniform1f(f.uMaterialValueLift, materialValueLift);
     gl.uniform1f(f.uMaterialFlowHue, materialFlowHue); gl.uniform1f(f.uMaterialFlowFreq, materialFlowFreq); gl.uniform1f(f.uMaterialFlowSkew, materialFlowSkew);
     gl.uniform1f(f.uMaterialFlowSpeed, materialFlowSpeed); gl.uniform1f(f.uMaterialGlow, materialGlow); gl.uniform1f(f.uMaterialMaskInvert, materialMaskInvert ? 1 : 0); gl.uniform1f(f.uMaterialLiquid, materialLiquid ? 1 : 0); gl.uniform1f(f.uMaterialRootStart, materialRootStart); gl.uniform1f(f.uMaterialRootEnd, materialRootEnd); gl.uniform1f(f.uAlphaCrisp, alphaCrisp);
     gl.uniform1f(f.uHasDepth, this.hasDepth && this.tex[4] ? 1 : 0); gl.uniform1f(f.uDepthStrength, this.hasDepth ? depthStrength : 0);
