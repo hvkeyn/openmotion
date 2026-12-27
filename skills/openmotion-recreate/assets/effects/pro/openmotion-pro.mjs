@@ -11,11 +11,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeAudio, analyzeAudio, buildAudioTimeline } from './pro-audio.mjs';
+import { mixSfx, readSfxCues } from './pro-sfx.mjs';
 import { auditFrames, selectPreflightTimes } from './pro-qa.mjs';
 import { healPresetOverrides, renderWithSelfHealing } from './pro-healer.mjs';
 import { preflightAudit } from './pro-preflight.mjs';
 import { resolveTimelineAt, applyStyleToTimeline, PRO_STYLES, PRO_PRESETS, applyDofGate, DOF_MASK_ALPHA_MAX, DOF_MASK_BOUNDARY_MIN } from './pro-presets.mjs';
-import { retimeWithRife, rifeCacheSignature, defaultRifePaths, DEFAULT_DEDUP_THRESHOLD, DEFAULT_MAX_FLOW_MAE, RIFE_RAMP_PACING } from './rife-velocity.mjs';
+import { retimeWithRife, rifeCacheSignature, defaultRifePaths, DEFAULT_DEDUP_THRESHOLD, DEFAULT_MAX_FLOW_MAE, RIFE_RAMP_PACING, SLOWMO_BYPASS_RELAX, SLOWMO_BYPASS_MAX_SPEED } from './rife-velocity.mjs';
 import { upscaleVideo, upscaleCacheSignature, defaultUpscalerPaths, UPSCALE_MODEL, UPSCALE_SCALE } from './pro-upscale.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -40,7 +41,7 @@ export function resolveRenderTempDir(workDir, { minFreeGB = 5, tmpdirPath = tmpd
 
 export function parseProArgs(argv) {
   const out = { video: null, audio: null, out: null, fps: 30, width: 1280, matting: 'auto', maxHeal: 3, workDir: null,
-    model: null, python: null, rife: null, style: 'default', velocity: 'off', upscale: null, slowmoFactor: 0.3, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, timeline: null, velocityTimeline: null, customBg: null, midTexture: null, rim: null, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false, losslessFrames: false, outCrf: 18, preflight: true };
+    model: null, python: null, rife: null, style: 'default', velocity: 'off', upscale: null, slowmoFactor: 0.3, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, timeline: null, velocityTimeline: null, customBg: null, midTexture: null, rim: null, sfx: null, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false, losslessFrames: false, outCrf: 18, preflight: true };
   const map = { '--video': 'video', '--audio': 'audio', '--out': 'out', '--work-dir': 'workDir', '--model': 'model', '--python': 'python', '--rife': 'rife' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -74,6 +75,7 @@ export function parseProArgs(argv) {
     else if (a === '--rim') out.rim = Number(argv[++i]);
     else if (a === '--hud') out.hud = argv[++i];
     else if (a === '--material-grade') out.materialGrade = argv[++i];
+    else if (a === '--sfx') out.sfx = argv[++i];
     else if (map[a]) out[map[a]] = argv[++i];
     else if (a.startsWith('--')) throw new Error('Unknown flag: ' + a);
   }
@@ -113,7 +115,7 @@ export function buildRunConfig(args) {
     start: args.start ?? null, duration: args.duration ?? null, preset: args.preset ?? null,
     timeline: args.timeline ? path.resolve(args.timeline) : null, velocityTimeline: args.velocityTimeline ? path.resolve(args.velocityTimeline) : null,
     customBg: args.customBg ? path.resolve(args.customBg) : null, midTexture: args.midTexture ? path.resolve(args.midTexture) : null, rim: args.rim ?? null, hud: args.hud ? path.resolve(args.hud) : null,
-    materialGrade: args.materialGrade ? path.resolve(args.materialGrade) : null,
+    materialGrade: args.materialGrade ? path.resolve(args.materialGrade) : null, sfx: args.sfx ? path.resolve(args.sfx) : null,
     dryRun: Boolean(args.dryRun), noCache: Boolean(args.noCache), noDedupe: Boolean(args.noDedupe), noLetterbox: Boolean(args.noLetterbox), smoothCadence: args.smoothCadence !== false,
     losslessFrames: Boolean(args.losslessFrames), outCrf: args.outCrf ?? 18, preflight: args.preflight !== false };
 }
@@ -460,6 +462,7 @@ export async function runPipeline(config) {
       else { vt = buildAudioTimeline(analyzeAudio(decodeAudio(audioSource, ffmpeg), 44100)); vt.audioSource = audioSource; vt.default = false; writeFileSync(tlFileEarly, JSON.stringify(vt, null, 1)); cache.velocityTimelineSig = fileSig(audioSource); }
     } else vt = buildDefaultTimeline(Number(probe?.format?.duration || 3));
     const rifeSig = rifeCacheSignature({ video: fileSig(videoForUpscale), fps, width, slowmoFactor: config.slowmoFactor ?? 0.3, dedup: DEFAULT_DEDUP_THRESHOLD,
+      slowmoBypassRelax: SLOWMO_BYPASS_RELAX, slowmoBypassMaxSpeed: SLOWMO_BYPASS_MAX_SPEED,
       dedupe: !config.noDedupe, minRampGap: 1.2, ...RIFE_RAMP_PACING, maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, factor: 4, intermediateLossless: losslessIntermediate,
       preserveOutsideRamps: Boolean(vt.preserveOutsideRamps), smoothCadence: Boolean(config.smoothCadence),
       peaks: (vt.timeline || []).map(e => e.preset + ':' + e.peak).join(',') });
@@ -599,13 +602,27 @@ export async function runPipeline(config) {
   });
   const finalVideo = result.video;
   mkdirSync(path.dirname(out), { recursive: true });
+  // Optional SFX cue layer: mix sound effects over the analysed base audio (or
+  // over silence when the clip has no audio) and mux the mixed track below.
+  // Timing analysis above still uses the untouched audioSource, so SFX never
+  // alter preset selection or RIFE ramps.
+  let deliveryAudio = audioSource, sfxInfo = null;
+  if (config.sfx) {
+    const parsed = readSfxCues(config.sfx, { duration: frames / fps });
+    if (parsed.errors.length) throw new Error('SFX cues: ' + parsed.errors.join('; '));
+    if (!parsed.cues.length) throw new Error('SFX cues: no cues found in ' + config.sfx);
+    const sfxOut = path.join(workDir, 'sfx-mix.wav');
+    sfxInfo = { cuesPath: config.sfx, cueCount: parsed.cues.length, out: sfxOut,
+      ...mixSfx({ baseAudio: audioSource, cues: parsed.cues, out: sfxOut, duration: frames / fps, ffmpeg }) };
+    deliveryAudio = sfxOut;
+  }
   // Final delivery encode: libx264 CRF 18 / preset medium / yuv420p; audio is muxed in the same FFmpeg pass.
   // Some Windows launch paths re-split a filename containing spaces before FFmpeg sees it. Write
   // to a whitespace-free alias in the same directory, then atomically rename to the exact --out:
   // works for spaces, Cyrillic and punctuation without relying on shell quoting.
   const muxTarget = finalMuxTarget(out), muxAlias = muxTarget.alias, muxOut = muxTarget.muxOut;
   const encodeArgs = ['-hide_banner', '-loglevel', 'error', '-y', '-i', finalVideo];
-  if (audioSource) encodeArgs.push('-i', audioSource, '-map', '0:v:0', '-map', '1:a:0', '-c:a', 'aac', '-shortest');
+  if (deliveryAudio) encodeArgs.push('-i', deliveryAudio, '-map', '0:v:0', '-map', '1:a:0', '-c:a', 'aac', '-shortest');
   encodeArgs.push('-c:v', 'libx264', '-crf', String(config.outCrf ?? 18), '-preset', 'medium', '-pix_fmt', 'yuv420p', muxOut);
   const enc = spawnSync(ffmpeg, encodeArgs, { encoding: 'utf8', windowsHide: true });
   if (enc.status !== 0) { if (muxAlias) rmSync(muxAlias, { force: true }); throw new Error('final encode/mux failed: ' + String(enc.stderr).slice(0, 200)); }
@@ -616,6 +633,7 @@ export async function runPipeline(config) {
   timings.highRenderMs = highRenderMs; timings.highRenderCalls = highRenderCalls; timings.qaMs = qaMs; timings.preflightMs = preflightMs; timings.totalMs = Date.now() - timingStart;
   const manifest = { schema: PRO_RUN_SCHEMA, createdAt: new Date().toISOString(),
     input: { video, audio: audioSource, audioSource: audioSource ? (config.audio ? 'file' : 'video-track') : 'none' },
+    sfx: sfxInfo ? { cuesPath: sfxInfo.cuesPath, cueCount: sfxInfo.cueCount, mixPath: 'sfx-mix.wav', baseAudio: audioSource || null } : null,
     config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null, hud: hudConfig?.enabled ? hudConfig : null, depthModel: layers?.depthModel ?? null, noDedupe: Boolean(config.noDedupe), noLetterbox: Boolean(config.noLetterbox), upscale: config.upscale || 'off', maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, losslessFrames: Boolean(config.losslessFrames), outCrf: config.outCrf ?? 18 },
     timeline: { path: 'audio-timeline.json', trimmedPath: 'audio-timeline-trimmed.json', default: Boolean(timelineData.default), entries: timeline.length, presetCounts,
       flowTransitionFrames: timelineData.flowFrames?.frames?.length ?? 0,
@@ -640,7 +658,7 @@ export async function runPipeline(config) {
 
 async function main() {
   const argv = process.argv.slice(2);
-  if (!argv.length) { console.error('Usage: node openmotion-pro.mjs --video <clip.mp4> [--audio <track.mp3>] --out <result.mp4> [--fps 30] [--width 1280] [--matting auto|none] [--upscale auto|off] [--max-heal 3] [--work-dir dir] [--check-deps] [--dry-run]'); process.exitCode = 1; return; }
+  if (!argv.length) { console.error('Usage: node openmotion-pro.mjs --video <clip.mp4> [--audio <track.mp3>] [--sfx <cues.json>] --out <result.mp4> [--fps 30] [--width 1280] [--matting auto|none] [--upscale auto|off] [--max-heal 3] [--work-dir dir] [--check-deps] [--dry-run]'); process.exitCode = 1; return; }
   const args = parseProArgs(argv);
   if (args.checkDeps) {
     const deps = checkDeps({ python: args.python, rife: args.rife });

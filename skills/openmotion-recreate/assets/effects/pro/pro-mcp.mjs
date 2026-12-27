@@ -53,8 +53,8 @@ export const PRO_MCP_TOOLS = [
     description: 'Read a Pro work directory: manifest, QA final report summary, preflight/heal state, timings, matting/velocity/upscale info.',
     inputSchema: { type: 'object', properties: { workDir: { type: 'string' } }, required: ['workDir'] } },
   { name: 'openmotion_pro_render_clip', title: 'OpenMotion Pro · Render Clip',
-    description: 'Render one clip through the full openmotion-pro pipeline (matting, depth, RIFE, presets, customBg, midTexture, rim, HUD, preflight/self-heal) with arbitrary flags. Returns QA summary + timings.',
-    inputSchema: { type: 'object', properties: { video: { type: 'string' }, out: { type: 'string' }, audio: { type: 'string' }, start: { type: 'number' }, duration: { type: 'number' }, fps: { type: 'number' }, width: { type: 'number' }, style: { type: 'string' }, preset: { type: 'string' }, matting: { enum: ['auto', 'none'] }, velocity: { enum: ['auto', 'off'] }, upscale: { enum: ['auto', 'off'] }, slowmoFactor: { type: 'number' }, maxHeal: { type: 'number' }, rim: { type: 'number' }, materialGrade: { type: 'string' }, customBg: { type: 'string' }, midTexture: { type: 'string' }, hud: { type: ['object', 'string'] }, timeline: { type: ['object', 'string'] }, velocityTimeline: { type: ['object', 'string'] }, preflight: { type: 'boolean' }, smoothCadence: { type: 'boolean' }, workDir: { type: 'string' }, model: { type: 'string' }, noDedupe: { type: 'boolean' }, noLetterbox: { type: 'boolean' }, losslessFrames: { type: 'boolean' } }, required: ['video', 'out'] } },
+    description: 'Render one clip through the full openmotion-pro pipeline (matting, depth, RIFE, presets, customBg, midTexture, rim, HUD, SFX cues, preflight/self-heal) with arbitrary flags. Returns QA summary + timings.',
+    inputSchema: { type: 'object', properties: { video: { type: 'string' }, out: { type: 'string' }, audio: { type: 'string' }, sfx: { type: ['object', 'string'], description: 'SFX cue JSON ({ cues: [{ t, file, gainDb?, pan?, trimStart?, duration? }] }) or a local path.' }, start: { type: 'number' }, duration: { type: 'number' }, fps: { type: 'number' }, width: { type: 'number' }, style: { type: 'string' }, preset: { type: 'string' }, matting: { enum: ['auto', 'none'] }, velocity: { enum: ['auto', 'off'] }, upscale: { enum: ['auto', 'off'] }, slowmoFactor: { type: 'number' }, maxHeal: { type: 'number' }, rim: { type: 'number' }, materialGrade: { type: 'string' }, customBg: { type: 'string' }, midTexture: { type: 'string' }, hud: { type: ['object', 'string'] }, timeline: { type: ['object', 'string'] }, velocityTimeline: { type: ['object', 'string'] }, preflight: { type: 'boolean' }, smoothCadence: { type: 'boolean' }, workDir: { type: 'string' }, model: { type: 'string' }, noDedupe: { type: 'boolean' }, noLetterbox: { type: 'boolean' }, losslessFrames: { type: 'boolean' } }, required: ['video', 'out'] } },
 ];
 
 function loadPlan(args) {
@@ -177,7 +177,7 @@ export async function callProTool(name, args = {}) {
     if (args.upscale !== undefined && args.upscale !== null) a.push('--upscale', args.upscale === true ? 'auto' : args.upscale === false ? 'off' : String(args.upscale));
     if (args.noDedupe) a.push('--no-dedupe'); if (args.noLetterbox) a.push('--no-letterbox'); if (args.smoothCadence === true) a.push('--smooth-cadence'); else if (args.smoothCadence === false) a.push('--no-smooth-cadence'); if (args.losslessFrames) a.push('--lossless-frames'); if (args.preflight === false) a.push('--no-preflight');
     const aux = (v, flag, base) => { if (v === undefined || v === null) return; if (typeof v === 'string') { a.push(flag, v); return; } const f = path.join(path.dirname(out), base + '.json'); writeFileSync(f, JSON.stringify(v, null, 1)); a.push(flag, f); };
-    aux(args.hud, '--hud', 'openmotion-hud'); aux(args.timeline, '--timeline', 'openmotion-timeline'); aux(args.velocityTimeline, '--velocity-timeline', 'openmotion-velocity-timeline');
+    aux(args.hud, '--hud', 'openmotion-hud'); aux(args.timeline, '--timeline', 'openmotion-timeline'); aux(args.velocityTimeline, '--velocity-timeline', 'openmotion-velocity-timeline'); aux(args.sfx, '--sfx', 'openmotion-sfx-cues');
     const r = spawnSync(process.execPath, a, { encoding: 'utf8', stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 });
     if (r.status !== 0) throw new Error('openmotion-pro failed (' + r.status + '): ' + String(r.stderr || r.stdout || '').slice(-1800));
     const workDir = args.workDir ? path.resolve(args.workDir) : path.join(path.dirname(out), path.basename(out).replace(/\.mp4$/i, '') + '.work');
@@ -213,5 +213,4 @@ export async function serveStdio() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) serveStdio().catch(error => { console.error('PRO_MCP_ERROR: ' + error.message); process.exitCode = 1; });
-
 

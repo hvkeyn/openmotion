@@ -275,6 +275,13 @@ test('material grade CLI + scene wiring for selective animated recolour', () => 
   assert.ok(html.includes('o.materialFlowSpeed = mg.flowSpeed'));
 });
 
+test('sfx cue layer CLI wiring', () => {
+  const args = parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--sfx', 'cues.json']);
+  assert.equal(args.sfx, 'cues.json');
+  assert.equal(buildRunConfig(args).sfx, path.resolve('cues.json'));
+  assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4'])).sfx, null);
+});
+
 test('smoothCadence interpolates continuously across a multi-frame duplicate gap', async () => {
   const { poolIndexForSourceFrame } = await import('../../skills/openmotion-recreate/assets/effects/pro/rife-velocity.mjs');
   const sparse = [0, 2, 4]; const poolCount = 9;

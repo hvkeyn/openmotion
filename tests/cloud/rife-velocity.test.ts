@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildBeatSpeedCurve, dedupeGrayFrames, poolIndexForSourceFrame, poolBlendForSourceFrame, rifeCacheSignature, DEFAULT_DEDUP_THRESHOLD,
-  normalizedFrameMae, framePairMae, largeMotionBypass, DEFAULT_MAX_FLOW_MAE } from '../../skills/openmotion-recreate/assets/effects/pro/rife-velocity.mjs';
+  normalizedFrameMae, framePairMae, largeMotionBypass, largeMotionThresholdForSpeed, DEFAULT_MAX_FLOW_MAE, SLOWMO_BYPASS_RELAX } from '../../skills/openmotion-recreate/assets/effects/pro/rife-velocity.mjs';
 
 const timeline = {
   schema: 'openmotion.audio-timeline.v1',
@@ -139,4 +139,16 @@ test('Stage 23 Large-Motion Bypass: a >0.042 MAE jump uses the nearest whole ori
   assert.equal(largeMotionBypass(1.61, boundary).bypass, false);
   assert.equal(largeMotionBypass(2.6, boundary).bypass, true);
   assert.notEqual(rifeCacheSignature({ maxFlowMae: 0.075, factor: 4 }), rifeCacheSignature({ maxFlowMae: 0.1, factor: 4 }));
+});
+
+test('slow-mo relaxes the large-motion threshold so fast action stays interpolated', () => {
+  assert.equal(SLOWMO_BYPASS_RELAX, 1.8);
+  assert.equal(largeMotionThresholdForSpeed(1, DEFAULT_MAX_FLOW_MAE), DEFAULT_MAX_FLOW_MAE);
+  assert.equal(largeMotionThresholdForSpeed(0.9, DEFAULT_MAX_FLOW_MAE), DEFAULT_MAX_FLOW_MAE, '0.9 is not slow-mo');
+  assert.ok(Math.abs(largeMotionThresholdForSpeed(0.3, DEFAULT_MAX_FLOW_MAE) - 0.0756) < 1e-9);
+  const pair = [0, 0.01, 0.045, 0.2];
+  // At normal speed .045 is a large-motion pair; in slow-mo it interpolates; a real cut (.2) still bypasses.
+  assert.equal(largeMotionBypass(1.6, pair, largeMotionThresholdForSpeed(1, 0.042)).bypass, true);
+  assert.equal(largeMotionBypass(1.6, pair, largeMotionThresholdForSpeed(0.3, 0.042)).bypass, false);
+  assert.equal(largeMotionBypass(1.6, [0, 0, 0.2, 0.2], largeMotionThresholdForSpeed(0.3, 0.042)).bypass, true);
 });

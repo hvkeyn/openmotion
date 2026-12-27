@@ -17,6 +17,10 @@ import { clamp01 } from './pro-math.mjs';
 export const RIFE_PLAN_SCHEMA = 'openmotion.rife-plan.v1';
 export const DEFAULT_DEDUP_THRESHOLD = 0.003;
 export const DEFAULT_MAX_FLOW_MAE = 0.042;
+/** Slow motion is the point of the ramp: allow ordinary fast action to interpolate there.
+ *  A pair above the relaxed threshold is still a cut and keeps the nearest-frame bypass. */
+export const SLOWMO_BYPASS_RELAX = 1.8;
+export const SLOWMO_BYPASS_MAX_SPEED = 0.9;
 
 /** Normalised mean absolute error between two grey frames (0..1). */
 export function normalizedFrameMae(a, b) {
@@ -42,6 +46,13 @@ export function largeMotionBypass(sourceFrame, pairMae, maxFlowMae = DEFAULT_MAX
     return { bypass: true, nearest: Math.round(sourceFrame), pairIndex: hi, mae: pairMae[hi] };
   }
   return { bypass: false, nearest: null, pairIndex: null, mae: 0 };
+}
+
+/** Pair-MAE threshold for one output sample. Slow-mo frames (speed below
+ *  SLOWMO_BYPASS_MAX_SPEED) get a relaxed threshold so Twixtor-style slow motion
+ *  stays interpolated through fast action; real cuts still bypass. */
+export function largeMotionThresholdForSpeed(speed, maxFlowMae = DEFAULT_MAX_FLOW_MAE) {
+  return Number(speed) < SLOWMO_BYPASS_MAX_SPEED ? maxFlowMae * SLOWMO_BYPASS_RELAX : maxFlowMae;
 }
 
 /** Piecewise-linear speed at time t (keypoints [{t,speed}]). */
@@ -263,13 +274,14 @@ export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, s
         sampleKind: 'original-outside-ramp' });
       continue;
     }
-    const bypass = largeMotionBypass(sourceFrame, pairMae, maxFlowMae);
+    const bypassThreshold = largeMotionThresholdForSpeed(point.speed, maxFlowMae);
+    const bypass = largeMotionBypass(sourceFrame, pairMae, bypassThreshold);
     if (bypass.bypass) {
       const nearest = Math.max(0, Math.min(frameCount - 1, bypass.nearest));
       copyFileSync(path.join(srcDir, srcFiles[nearest]), dest);
       schedule.push({ out: k, t: Number((k / fps).toFixed(3)), speed: point.speed, sourceTime: point.sourceTime, sourceFrame: nearest,
         requestedSourceFrame: Number(sourceFrame.toFixed(3)), poolFrame: Number(poolPos.toFixed(4)), poolFrameA: null, poolFrameB: null, poolMix: 0,
-        sampleKind: 'large-motion-bypass', bypassPair: bypass.pairIndex, bypassMae: Number(bypass.mae.toFixed(4)) });
+        sampleKind: 'large-motion-bypass', bypassPair: bypass.pairIndex, bypassMae: Number(bypass.mae.toFixed(4)), bypassThreshold: Number(bypassThreshold.toFixed(4)) });
       continue;
     }
     // Default path: single continuous RIFE path for every output frame. The
@@ -285,7 +297,7 @@ export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, s
   // compressed again before ProCompositor and the final delivery encode.
   run(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-framerate', String(fps), '-i', path.join(frameDir, 'frame-%04d.png'),
     '-c:v', 'libx264', '-preset', 'veryfast', ...(intermediateLossless ? ['-crf', '0', '-pix_fmt', 'yuv444p'] : ['-pix_fmt', 'yuv420p', '-crf', '18']), '-an', retimedVideo]);
-  const plan = { schema: RIFE_PLAN_SCHEMA, fps, slowmoFactor, whipFactor: curve.whipFactor, baselineSpeed: curve.baselineSpeed, rampFrames: curve.rampFrames, rampWindows: curve.rampWindows, preserveOutsideRamps: keepOnlyRamps, dedupThreshold, dedupe, maxFlowMae, intermediateLossless, smoothCadence, originalOutsideRampFrames: schedule.filter(s => s.sampleKind === 'original-outside-ramp').length, largeMotionBypassFrames: schedule.filter(s => s.sampleKind === 'large-motion-bypass').length, minRampGap: curve.minRampGap, factor,
+  const plan = { schema: RIFE_PLAN_SCHEMA, fps, slowmoFactor, whipFactor: curve.whipFactor, baselineSpeed: curve.baselineSpeed, rampFrames: curve.rampFrames, rampWindows: curve.rampWindows, preserveOutsideRamps: keepOnlyRamps, dedupThreshold, dedupe, maxFlowMae, slowmoBypassRelax: SLOWMO_BYPASS_RELAX, slowmoBypassMaxSpeed: SLOWMO_BYPASS_MAX_SPEED, intermediateLossless, smoothCadence, originalOutsideRampFrames: schedule.filter(s => s.sampleKind === 'original-outside-ramp').length, largeMotionBypassFrames: schedule.filter(s => s.sampleKind === 'large-motion-bypass').length, minRampGap: curve.minRampGap, factor,
     sourceFrames: frameCount, uniqueFrames: nU, duplicateFrames: dedup.duplicates, poolCount: pool.length, peaks: curve.peaks, schedule, curve: curve.keypoints };
   writeFileSync(path.join(outDir, 'rife-plan.json'), JSON.stringify(plan, null, 1));
   writeFileSync(path.join(outDir, 'rife-timeline.json'), JSON.stringify(curve, null, 1));
