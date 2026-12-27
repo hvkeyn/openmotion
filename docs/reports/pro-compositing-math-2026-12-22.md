@@ -972,3 +972,11 @@ V20 result (`cleanAnimeEdit`, `--no-letterbox`, fresh isnet matting after RIFE, 
 - `openmotion-pro.mjs`: `smoothCadence` defaults ON (`args.smoothCadence !== false`), `--no-smooth-cadence` restores old hold. Included in rife cache signature. MCP render_clip passes true/false.
 - Measured on Coub 3e40kq “Synesthesia” slow shot (4.44–5.64 s, 30f @25fps, RIFE v4.25, 60 fps): before hold: 43/72 near-duplicates (.003), jerk 4.35‰ steady / 4.20‰ slow-mo .3×. After smoothCadence: steady jerk 2.63‰ (58/72 pool-blend), slow-mo jerk 1.90‰ (63/72 pool-blend, factor 8). Visual sheet clean.
 - Tests: rife-velocity + openmotion-pro + pro-montage = 35 pass.
+
+## Stage 22: liquid material mode (emerald hair) — v6
+
+- `pro-compositor.mjs`: new `materialLiquid` uniform (set from materialGrade `mode:"liquid"`). Liquid branch does tonal gradient map: deep teal shadow → saturated emerald (targetHue) → luminous jade highlight, using original luma to preserve strand volume; adds crown-to-tip travelling paint front: phase = fract((1-uv.y)*flowFreq + uv.x*flowSkew − time*flowSpeed), a narrow `band` with smoothstep shoulders and `sheen=band^1.5` adding jade highlight/glow. Non-liquid HSV branch unchanged.
+- `openmotion-pro.mjs`: `o.materialLiquid = mg.mode === "liquid"`.
+- Demo mask iteration: hairmask2 (s>.06 → then hue>.035 fix to remove a cheek highlight leak) with 5×5 closing, components>=300, guided filter r7 eps1e-3, blur1.1. Note: remaining orange-brown accent shapes are animal ears, not hair.
+- Final demo `quadra-emerald-v6.mp4` 1.16 s timeline work6 caches, liquid config: mode liquid, amount .95, targetHue .43, targetSat .74, valueMul 1.0, flowFreq .9, flowSkew .35, flowSpeed .9, glow .5. QA ACCEPTED 8/8 issues []; preflight 18306 ms, highRender 34316 ms (1 call), qa 2478, total 59454 ms (matting/RIFE cached). Frames .05 .12 .3 .5 .8 .95 + sheet saved beside quadra-hq.
+- Toned sheen after first liquid attempt: highlightMix = smoothstep(.65,.96,lum)*.38 + sheen*(.14+.20*lum); sheen add glow*(.10+.30*lum); valueMul range .90–1.20. First attempt washed crown white and leaked cheek; both fixed.

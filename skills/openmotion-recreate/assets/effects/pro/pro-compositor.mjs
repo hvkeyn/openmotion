@@ -105,7 +105,7 @@ uniform vec3 uRimTint;
 uniform float uSharpenStrength, uClarity, uHalation, uAnamorphicStreak, uGlitchAmount, uRgbSplitDir, uZoomBlurStrength, uSpinBlurAngle, uLetterboxRatio, uColorLutPreset, uRadialBlur;
 uniform sampler2D uDepth, uHud, uMaterialMask;
 uniform float uHasMaterialMask, uMaterialAmount, uMaterialHueCenter, uMaterialHueWidth, uMaterialSatMin, uMaterialValMin, uMaterialValMax;
-uniform float uMaterialTargetHue, uMaterialTargetSat, uMaterialValueMul, uMaterialFlowHue, uMaterialFlowFreq, uMaterialFlowSkew, uMaterialFlowSpeed, uMaterialGlow, uMaterialMaskInvert;
+uniform float uMaterialTargetHue, uMaterialTargetSat, uMaterialValueMul, uMaterialFlowHue, uMaterialFlowFreq, uMaterialFlowSkew, uMaterialFlowSpeed, uMaterialGlow, uMaterialMaskInvert, uMaterialLiquid;
 uniform float uHasDepth, uDepthStrength, uDofFocusDistance, uDebandStrength, uHasHud;
 uniform vec2 uParallaxOffset, uHudShake, uHudParallaxOffset;
 uniform vec3 uWrapTint;
@@ -369,16 +369,38 @@ void main() {
     hm *= 1.0 - smoothstep(uMaterialValMax, uMaterialValMax + 0.10, hsvMat.z);
     if (uHasFg > 0.5) { float ma = uMaskOnly > 0.5 ? texture(uScene, uv).a : texture(uFg, fgUv(uv)).a; hm *= smoothstep(0.05, 0.55, ma); }
     if (uHasMaterialMask > 0.5) { float mm = texture(uMaterialMask, uv).r; if (uMaterialMaskInvert > 0.5) mm = 1.0 - mm; hm *= smoothstep(0.08, 0.85, mm); }
-    float fw = uTime * uMaterialFlowSpeed;
-    float wave = sin((uv.y * uMaterialFlowFreq + uv.x * uMaterialFlowSkew - fw) * 6.2831853);
-    float wave2 = sin((uv.y * uMaterialFlowFreq * 1.7 - uv.x * uMaterialFlowSkew * 0.7 - fw * 0.7) * 6.2831853 + 1.3);
-    float flow = 0.5 + 0.5 * mix(wave, wave2, 0.35);
-    float targetHue = fract(uMaterialTargetHue + (wave - 0.5) * uMaterialFlowHue);
-    float targetSat = clamp(uMaterialTargetSat + (flow - 0.5) * 0.12, 0.0, 1.0);
-    float targetVal = clamp(hsvMat.z * uMaterialValueMul + uMaterialGlow * flow * (0.35 + 0.65 * hsvMat.z), 0.0, 1.0);
-    vec3 recol = hsv2rgb(vec3(targetHue, targetSat, targetVal));
-    float matMix = clamp(hm * uMaterialAmount * (0.78 + 0.22 * flow), 0.0, 1.0);
-    finalCol = mix(origMat, recol, matMix);
+    if (uMaterialLiquid > 0.5) {
+      // Liquid mode: tonal gradient map (deep teal shadow → saturated emerald → luminous jade),
+      // plus a crown-to-tip travelling paint light. Luma from the original hair keeps strand volume.
+      float lum = clamp(dot(origMat, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+      float down = 1.0 - uv.y;
+      float phase = fract(down * uMaterialFlowFreq + uv.x * uMaterialFlowSkew - uTime * uMaterialFlowSpeed);
+      float band = smoothstep(0.0, 0.10, phase) * (1.0 - smoothstep(0.22, 0.62, phase));
+      float sheen = pow(band, 1.5);
+      vec3 deepE = vec3(0.006, 0.040, 0.036);
+      vec3 midE = hsv2rgb(vec3(fract(uMaterialTargetHue), clamp(uMaterialTargetSat + 0.10, 0.0, 1.0), 0.48 + 0.10 * band));
+      vec3 hiE = vec3(0.58, 1.0, 0.82);
+      float lit = smoothstep(0.04, 0.60, lum);
+      vec3 recol = mix(deepE, midE, lit);
+      float highlightMix = clamp(smoothstep(0.65, 0.96, lum) * 0.38 + sheen * (0.14 + 0.20 * lum), 0.0, 1.0);
+      recol = mix(recol, hiE, highlightMix);
+      recol *= mix(0.90, 1.20, clamp(uMaterialValueMul, 0.0, 1.2));
+      float grayE = dot(recol, vec3(0.2126, 0.7152, 0.0722));
+      recol = mix(vec3(grayE), recol, clamp(uMaterialTargetSat + 0.20, 0.0, 1.0));
+      recol += hiE * sheen * uMaterialGlow * (0.10 + 0.30 * lum);
+      finalCol = mix(origMat, recol, clamp(hm * uMaterialAmount, 0.0, 1.0));
+    } else {
+      float fw = uTime * uMaterialFlowSpeed;
+      float wave = sin((uv.y * uMaterialFlowFreq + uv.x * uMaterialFlowSkew - fw) * 6.2831853);
+      float wave2 = sin((uv.y * uMaterialFlowFreq * 1.7 - uv.x * uMaterialFlowSkew * 0.7 - fw * 0.7) * 6.2831853 + 1.3);
+      float flow = 0.5 + 0.5 * mix(wave, wave2, 0.35);
+      float targetHue = fract(uMaterialTargetHue + (wave - 0.5) * uMaterialFlowHue);
+      float targetSat = clamp(uMaterialTargetSat + (flow - 0.5) * 0.12, 0.0, 1.0);
+      float targetVal = clamp(hsvMat.z * uMaterialValueMul + uMaterialGlow * flow * (0.35 + 0.65 * hsvMat.z), 0.0, 1.0);
+      vec3 recol = hsv2rgb(vec3(targetHue, targetSat, targetVal));
+      float matMix = clamp(hm * uMaterialAmount * (0.78 + 0.22 * flow), 0.0, 1.0);
+      finalCol = mix(origMat, recol, matMix);
+    }
   }
   // Stage 17.2: crisp HUD on top of everything (no zoom blur, RGB split, deband, glow ring).
   if (uHasHud > 0.5) {
@@ -561,7 +583,7 @@ export class ProCompositor {
       debandStrength = 0, depthStrength = 0, parallaxOffset = [0, 0], hudParallaxScale = 1.035, hudParallaxOffset = [0, 0],
       materialAmount = 0, materialHueCenter = 0.08, materialHueWidth = 0.05, materialSatMin = 0.10, materialValMin = 0.12, materialValMax = 0.95,
       materialTargetHue = 0.42, materialTargetSat = 0.7, materialValueMul = 1.0, materialFlowHue = 0.04, materialFlowFreq = 2.0, materialFlowSkew = 0.5,
-      materialFlowSpeed = 0.22, materialGlow = 0.3, materialMaskInvert = false } = options;
+      materialFlowSpeed = 0.22, materialGlow = 0.3, materialMaskInvert = false, materialLiquid = false } = options;
     const LUT = { none: 0, tealOrange: 1, bleachBypass: 2, goldenHour: 3, coldSteel: 4, vibrantAnime: 5 };
     const lutIndex = typeof options.colorLutPreset === 'string' ? (LUT[options.colorLutPreset] ?? 0) : Number(options.colorLutPreset ?? 0);
     // Z-depth to defocus: pro-math.depthOfFieldPx(depth, focus, aperture), clamped to blurRadius px.
@@ -646,7 +668,7 @@ export class ProCompositor {
     gl.uniform1f(f.uMaterialSatMin, materialSatMin); gl.uniform1f(f.uMaterialValMin, materialValMin); gl.uniform1f(f.uMaterialValMax, materialValMax);
     gl.uniform1f(f.uMaterialTargetHue, materialTargetHue); gl.uniform1f(f.uMaterialTargetSat, materialTargetSat); gl.uniform1f(f.uMaterialValueMul, materialValueMul);
     gl.uniform1f(f.uMaterialFlowHue, materialFlowHue); gl.uniform1f(f.uMaterialFlowFreq, materialFlowFreq); gl.uniform1f(f.uMaterialFlowSkew, materialFlowSkew);
-    gl.uniform1f(f.uMaterialFlowSpeed, materialFlowSpeed); gl.uniform1f(f.uMaterialGlow, materialGlow); gl.uniform1f(f.uMaterialMaskInvert, materialMaskInvert ? 1 : 0);
+    gl.uniform1f(f.uMaterialFlowSpeed, materialFlowSpeed); gl.uniform1f(f.uMaterialGlow, materialGlow); gl.uniform1f(f.uMaterialMaskInvert, materialMaskInvert ? 1 : 0); gl.uniform1f(f.uMaterialLiquid, materialLiquid ? 1 : 0);
     gl.uniform1f(f.uHasDepth, this.hasDepth && this.tex[4] ? 1 : 0); gl.uniform1f(f.uDepthStrength, this.hasDepth ? depthStrength : 0);
     gl.uniform2f(f.uParallaxOffset, parallaxOffset[0], parallaxOffset[1]); gl.uniform1f(f.uDofFocusDistance, dofFocusDistance);
     gl.uniform1f(f.uHasHud, this.hasHud && this.tex[5] ? 1 : 0); gl.uniform2f(f.uHudShake, shakeX * 0.35, shakeY * 0.35);

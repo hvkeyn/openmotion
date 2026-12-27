@@ -30,3 +30,10 @@ Use a proper grayscale hair/object mask (SAM2, video matte, hand-painted) for pr
 ## Twixtor-style smooth cadence
 
 `--velocity auto` defaults to RIFE `smoothCadence` (Twixtor-like): duplicate-frame gaps are interpolated continuously instead of holding until the next unique frame. Use `--no-smooth-cadence` for intentional animation holds. For a fluid 60 fps slow-mo use `--fps 60 --velocity auto` (slowmoFactor .3) on a 25 fps or 30 fps source. `maxFlowMae` (default .042) remains the guard for big jump cuts.
+
+## Liquid hair mode (new)
+
+In `materialGrade` config set `mode:"liquid"` for a volume-preserving emerald gradient:
+deep teal shadow → saturated emerald → luminous jade highlights, with a bright band that travels top→bottom
+(crown → tips) over the clip (`flowFreq`, `flowSkew`, `flowSpeed`, `glow`). Requires a hair/object mask
+(a good guided HSV mask: hue .035–.12, sat>.06, alpha>.6, then guided filter). `--material-grade config.json`.
