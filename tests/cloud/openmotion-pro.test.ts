@@ -282,6 +282,13 @@ test('sfx cue layer CLI wiring', () => {
   assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4'])).sfx, null);
 });
 
+test('scene frame selection rounds millisecond-precision HyperFrames times', () => {
+  const html = buildSceneHtml({ timeline: [], overrides: {}, fps: 30, frames: 54, width: 64, height: 64, duration: 1.8, hasMatting: false });
+  const renderLine = html.split('\n').find(line => line.includes('const i = Math.min(N - 1'));
+  assert.ok(renderLine, 'renderAt frame index line exists');
+  assert.ok(renderLine.includes('Math.round(t * FPS)'), 'nearest frame, not floor: ' + renderLine);
+});
+
 test('smoothCadence interpolates continuously across a multi-frame duplicate gap', async () => {
   const { poolIndexForSourceFrame } = await import('../../skills/openmotion-recreate/assets/effects/pro/rife-velocity.mjs');
   const sparse = [0, 2, 4]; const poolCount = 9;

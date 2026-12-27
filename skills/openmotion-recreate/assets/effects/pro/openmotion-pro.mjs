@@ -314,7 +314,10 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     'if (midImg) comp.setMidGround(midImg);',
     'if (HAS_MATTING) { const b = (CUSTOM_BG || CUSTOM_BG_SEQ) ? (bg0 ?? bgs[0]) : srcs[0]; comp.setTexture(0, b); comp.setTexture(1, b); comp.setForeground(fgs[0]); } else { comp.setTexture(0, bg0 ?? srcs[0]); comp.setTexture(1, bg0 ?? srcs[0]); }',
     'function renderAt(t) {',
-    '  const i = Math.min(N - 1, Math.floor(t * FPS + 1e-6));',
+    // HyperFrames passes frame times with limited (ms) precision: e.g. 4/30 arrives
+    // as 0.133, where floor(t*30+1e-6) = 3 instead of 4. That repeated every third
+    // frame and made smooth ramps/slow-mo visibly judder. Pick the nearest frame.
+    '  const i = Math.min(N - 1, Math.max(0, Math.round(t * FPS)));',
     '  const fi = PICK[i] >= 0 ? PICK[i] : 0;',
     '  const flow = (!HAS_MATTING && !CUSTOM_BG) ? FLOW.get(i) : null;',
     '  const bgFrame = customBgSeq ? customBgSeq[fi % customBgSeq.length] : customBgImg;',
