@@ -1019,3 +1019,9 @@ V20 result (`cleanAnimeEdit`, `--no-letterbox`, fresh isnet matting after RIFE, 
 ## Stage 28: verified clean cut 0–0.5 s (v18)
 
 - QA 8/8 on v17 did not catch the mask breakdown at ~0.75 s (sequence 24): hairmask7 G-Cut only top band fails as pose moves; top volume back to original brown, ragged edge. Visual QA must cover all frames not just the 8 automated probes. Rather than claim the whole 0.8 s is clean, final demo v18 is the v17 render trimmed to 0–0.5 s (15 frames, 1280x720, 30fps; 0.5s, 1.77MB), verified on a 10fps contact sheet of all frames: silver roots + emerald tips, clean bgplate2, alphaCrisp, no ghost. This is a short clean glimpse; full 0.8s requires real hair segmentation (SAM-level) for late frames.
+
+## Stage 29: universal mask QA/refinement CLI (pro-mask-tools.py)
+
+- New CLI (skills/openmotion-recreate/assets/effects/pro/pro-mask-tools.py): audit mask sequence (maskFrac, holesPx, iouPrev, skinLeakFrac, fgCoverage, per-frame PASS/FAIL) and refine (temporal median window, morphological close, fill small interior holes, feather, optional skin-guard).
+- Tested on hairmask13 over 24 frames: audit summary frames 24 failed 24, maxSkinLeakFrac 0.138, minIouPrev 0.679, maxHolesPx 7419. Confirms previous QA-8/8 was blind to skin leaks; no final video from this.
+- This is a general detector/refiner; future automatic SAM/Grounded models can be scored before rendering.
