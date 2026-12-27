@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBeatSpeedCurve, dedupeGrayFrames, poolIndexForSourceFrame, poolBlendForSourceFrame, rifeCacheSignature, DEFAULT_DEDUP_THRESHOLD,
+import { buildBeatSpeedCurve, buildKeyframeSpeedCurve, pchipInterpolate, writePoolSample, dedupeGrayFrames, poolIndexForSourceFrame, poolBlendForSourceFrame, rifeCacheSignature, DEFAULT_DEDUP_THRESHOLD,
   normalizedFrameMae, framePairMae, largeMotionBypass, largeMotionThresholdForSpeed, DEFAULT_MAX_FLOW_MAE, SLOWMO_BYPASS_RELAX } from '../../skills/openmotion-recreate/assets/effects/pro/rife-velocity.mjs';
+import sharp from 'sharp';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 const timeline = {
   schema: 'openmotion.audio-timeline.v1',
@@ -151,4 +155,52 @@ test('slow-mo relaxes the large-motion threshold so fast action stays interpolat
   assert.equal(largeMotionBypass(1.6, pair, largeMotionThresholdForSpeed(1, 0.042)).bypass, true);
   assert.equal(largeMotionBypass(1.6, pair, largeMotionThresholdForSpeed(0.3, 0.042)).bypass, false);
   assert.equal(largeMotionBypass(1.6, [0, 0, 0.2, 0.2], largeMotionThresholdForSpeed(0.3, 0.042)).bypass, true);
+});
+
+test('authored speed keyframes: PCHIP slow-mo ramp, monotonic integral, normalization', () => {
+  const keyframes = [{ t: 0, speed: 1 }, { t: 0.4, speed: 1 }, { t: 0.6, speed: 0.25 }, { t: 1.1, speed: 0.25 }, { t: 1.3, speed: 1 }, { t: 1.5, speed: 1 }];
+  const speedAt = (points: any[], t: number) => points.reduce((best: any, k: any) => Math.abs(k.t - t) < Math.abs(best.t - t) ? k : best).speed;
+  assert.equal(pchipInterpolate(keyframes, 0.6), 0.25, 'knots are exact');
+  assert.equal(pchipInterpolate(keyframes, 0.9), 0.25);
+  assert.ok(pchipInterpolate(keyframes, 0.5) > 0.25 && pchipInterpolate(keyframes, 0.5) < 1, 'monotone ramp between knots');
+  for (let t = 0; t <= 1.5; t += 0.01) {
+    const v = pchipInterpolate(keyframes, t);
+    assert.ok(v >= 0.25 - 1e-9 && v <= 1 + 1e-9, 'PCHIP never overshoots: ' + t + ' -> ' + v);
+  }
+  const literal = buildKeyframeSpeedCurve({ speedKeyframes: keyframes }, { fps: 30, duration: 1.5, normalize: false });
+  assert.equal(literal.mode, 'keyframes');
+  assert.equal(literal.normalize, false);
+  assert.equal(literal.speedScale, 1);
+  assert.equal(speedAt(literal.keypoints, 0), 1);
+  assert.ok(Math.abs(speedAt(literal.keypoints, 0.9) - 0.25) < 0.01, 'slow hold is quarter speed');
+  assert.ok(Math.abs(speedAt(literal.keypoints, 1.45) - 1) < 0.01, 'returns to 1x');
+  assert.ok(literal.keypoints.every((k: any, i: number) => i === 0 || k.sourceTime >= literal.keypoints[i - 1].sourceTime), 'integral is monotonic');
+  assert.ok(literal.keypoints[literal.keypoints.length - 1].sourceTime < 1.5, 'literal slow-mo consumes less source than output time');
+  assert.equal(literal.rampWindows.length, 1, 'one authored non-1x window');
+  assert.ok(literal.rampWindows[0].start <= 0.45 && literal.rampWindows[0].start >= 0.4);
+  assert.ok(Math.abs(literal.rampWindows[0].end - 1.3) < 0.04);
+  const normalized = buildKeyframeSpeedCurve({ speedKeyframes: keyframes }, { fps: 30, duration: 1.5, normalize: true });
+  assert.ok(normalized.normalize && normalized.speedScale > 1);
+  assert.ok(Math.abs(normalized.keypoints[normalized.keypoints.length - 1].sourceTime - 1.5) < 0.002, 'normalized curve consumes exactly the clip range');
+  assert.ok(Math.abs(speedAt(normalized.keypoints, 0.9) - 0.25 * normalized.speedScale) < 0.01, 'normalization is a uniform scale');
+  assert.equal(normalized.rampWindows.length, 1, 'ramp windows follow authored speeds, not the normalization scale');
+  assert.throws(() => buildKeyframeSpeedCurve({ speedKeyframes: [{ t: 0, speed: 1 }] }, { fps: 30, duration: 1 }), /at least two/);
+  assert.throws(() => buildKeyframeSpeedCurve({ speedKeyframes: [{ t: 0, speed: 0 }, { t: 1, speed: 0 }] }, { fps: 30, duration: 1 }), /zero source motion/);
+});
+
+test('writePoolSample blends fractional RIFE positions instead of copying the next frame', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'om-rife-blend-'));
+  try {
+    const w = 8, h = 8;
+    const solid = (v: number) => Buffer.alloc(w * h * 3, v);
+    await sharp(solid(0), { raw: { width: w, height: h, channels: 3 } }).png().toFile(path.join(dir, 'a.png'));
+    await sharp(solid(200), { raw: { width: w, height: h, channels: 3 } }).png().toFile(path.join(dir, 'b.png'));
+    const pool = ['a.png', 'b.png'];
+    for (const [position, expected] of [[0.25, 50], [0.75, 150], [0, 0], [1, 200]] as [number, number][]) {
+      const dest = path.join(dir, `out-${position}.png`);
+      await writePoolSample(dir, pool, position, dest);
+      const raw = await sharp(dest).removeAlpha().raw().toBuffer();
+      assert.ok(Math.abs(raw[0] - expected) <= 2, `position ${position}: expected ~${expected}, got ${raw[0]}`);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

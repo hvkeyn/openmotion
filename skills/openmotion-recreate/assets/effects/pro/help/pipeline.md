@@ -19,7 +19,7 @@ For a single-clip hero shot use CLI `openmotion-pro.mjs` directly (via MCP `open
 - Depth: white=far/black=near; DOF radius scales with |depth−focus|; parallax uses (1−depth). Fallback scalar DOF when no model.
 - `parallax25D`: zoom 1→1.12 (expoOut), bgParallaxScale .93, fgScale 1.08, fgOffset [0,.012], rim .25 (cutout scene now capped .12 by default); use it for foreground/background separation.
 - HUD: `hud: {enabled:true,theme:'endfield',title:'...',subtitle:'...'}` or `--hud hud.json`; title plates appear on drop/buildup sections. HUD is final display-space overlay (not subject to zoom, deband, grade).
-- RIFE: `--velocity auto` with hardImpact peaks (intensity ≥.75) creates 2.2× whip → 0.3× slowmo ramps; caches in `retime/`.
+- RIFE: `--velocity auto` with hardImpact peaks (intensity ≥.75) creates 2.2× whip → 0.3× slowmo ramps; caches in `retime/`. For authored Twixtor-style ramps add `speedKeyframes:[{t,speed}...]` to the `--velocity-timeline` JSON (PCHIP-interpolated, speeds 0=freeze..8, normalized to consume the clip range by default; `normalizeSpeed:false` keeps literal speeds).
 
 ## Selective material recolouring (emerald hair flow)
 
@@ -29,7 +29,7 @@ Use a proper grayscale hair/object mask (SAM2, video matte, hand-painted) for pr
 
 ## Twixtor-style smooth cadence
 
-`--velocity auto` defaults to RIFE `smoothCadence` (Twixtor-like): duplicate-frame gaps are interpolated continuously instead of holding until the next unique frame. Use `--no-smooth-cadence` for intentional animation holds. For a fluid 60 fps slow-mo use `--fps 60 --velocity auto` (slowmoFactor .3) on a 25 fps or 30 fps source. `maxFlowMae` (default .042) remains the guard for big jump cuts.
+`--velocity auto` defaults to RIFE `smoothCadence` (Twixtor-like): duplicate-frame gaps are interpolated continuously instead of holding until the next unique frame. Fractional pool positions are truly alpha-blended (sharp's composite opacity was ignored on opaque PNGs before Stage 33 — fixed). Slow-mo samples (speed < 0.9) relax the large-motion guard 1.8× (default .042 → .0756) so fast action stays interpolated; real cuts still bypass. For a fluid 60 fps slow-mo use `--fps 60 --velocity auto` (slowmoFactor .3) on a 25 fps or 30 fps source.
 
 ## Liquid hair mode (new)
 

@@ -463,6 +463,7 @@ export async function runPipeline(config) {
     } else vt = buildDefaultTimeline(Number(probe?.format?.duration || 3));
     const rifeSig = rifeCacheSignature({ video: fileSig(videoForUpscale), fps, width, slowmoFactor: config.slowmoFactor ?? 0.3, dedup: DEFAULT_DEDUP_THRESHOLD,
       slowmoBypassRelax: SLOWMO_BYPASS_RELAX, slowmoBypassMaxSpeed: SLOWMO_BYPASS_MAX_SPEED,
+      speedKeyframes: vt.speedKeyframes ?? null, normalizeSpeed: vt.normalizeSpeed !== false,
       dedupe: !config.noDedupe, minRampGap: 1.2, ...RIFE_RAMP_PACING, maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, factor: 4, intermediateLossless: losslessIntermediate,
       preserveOutsideRamps: Boolean(vt.preserveOutsideRamps), smoothCadence: Boolean(config.smoothCadence),
       peaks: (vt.timeline || []).map(e => e.preset + ':' + e.peak).join(',') });
@@ -645,7 +646,7 @@ export async function runPipeline(config) {
       presets: Object.fromEntries(Object.entries(result.report?.presets ?? {}).map(([k, v]) => [k, { status: v.status, codes: v.codes }])) },
     heal: { accepted: result.accepted, iterations: result.iterations, overrides: result.overrides, historyPath: 'heal-history.json' },
     preflight: preflight ? { accepted: preflight.accepted ?? false, attempts: preflight.attempts ?? 0, error: preflight.error ?? null, report: preflight.attempts ? 'preflight/qa-report.json' : null } : null,
-    velocity: velocityInfo ? { planPath: 'retime/rife-plan.json', sourceFrames: velocityInfo.sourceFrames, uniqueFrames: velocityInfo.uniqueFrames,
+  velocity: velocityInfo ? { planPath: 'retime/rife-plan.json', curveMode: velocityInfo.curveMode ?? 'hardImpact', sourceFrames: velocityInfo.sourceFrames, uniqueFrames: velocityInfo.uniqueFrames,
       duplicateFrames: velocityInfo.duplicateFrames, poolCount: velocityInfo.poolCount, factor: velocityInfo.factor, slowmoFactor: velocityInfo.slowmoFactor,
       dedupe: velocityInfo.dedupe ?? true, dedupThreshold: velocityInfo.dedupThreshold ?? DEFAULT_DEDUP_THRESHOLD, minRampGap: velocityInfo.minRampGap ?? 1.2 } : null,
     upscale: upscaleInfo ? { path: 'upscale/upscale-manifest.json', ...upscaleInfo } : null,

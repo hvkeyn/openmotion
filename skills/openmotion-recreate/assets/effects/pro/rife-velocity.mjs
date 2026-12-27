@@ -179,6 +179,83 @@ export function buildBeatSpeedCurve(audioTimeline, { fps = 30, slowmoFactor = 0.
     peaks, candidatePeaks: candidatePeaks.map(p => Number(p.peak.toFixed(3))), skippedPeaks, duration: Number(effectiveDuration.toFixed(3)), keypoints };
 }
 
+/** Monotone cubic (Fritsch-Carlson PCHIP) interpolation of authored speed keyframes.
+ *  C1-continuous, never overshoots between knots — a Twixtor-style speed ramp with
+ *  no ringing even when a 1x section meets a long 0.25x hold. */
+export function pchipInterpolate(points, x) {
+  const n = points.length;
+  if (!n) return NaN;
+  if (n === 1) return points[0].speed;
+  if (x <= points[0].t) return points[0].speed;
+  if (x >= points[n - 1].t) return points[n - 1].speed;
+  const xs = points.map(p => p.t), ys = points.map(p => p.speed);
+  const h = [], delta = [];
+  for (let i = 0; i < n - 1; i++) { h.push(xs[i + 1] - xs[i]); delta.push((ys[i + 1] - ys[i]) / Math.max(1e-12, h[i])); }
+  const m = new Array(n);
+  m[0] = delta[0]; m[n - 1] = delta[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    if (delta[i - 1] * delta[i] <= 0) m[i] = 0;
+    else { const w1 = 2 * h[i] + h[i - 1], w2 = h[i] + 2 * h[i - 1]; m[i] = (w1 + w2) / (w1 / delta[i - 1] + w2 / delta[i]); }
+  }
+  let i = 0; while (i < n - 2 && x >= xs[i + 1]) i++;
+  const s = (x - xs[i]) / Math.max(1e-12, h[i]), s2 = s * s, s3 = s2 * s;
+  return (2 * s3 - 3 * s2 + 1) * ys[i] + (s3 - 2 * s2 + s) * h[i] * m[i] + (-2 * s3 + 3 * s2) * ys[i + 1] + (s3 - s2) * h[i] * m[i + 1];
+}
+
+/** Build a speed curve from explicit `speedKeyframes: [{t, speed}]`.
+ *  Literal Twixtor-style retiming: speed 1 = normal, 0.25 = quarter-speed,
+ *  0 = freeze, values up to 8 are accepted. Speeds are normalized (default)
+ *  so the clip consumes exactly its own source range; set
+ *  `normalizeSpeed:false` to honour literal speeds and clamp at the source ends.
+ *  A curve without hardImpact peaks is used directly by retimeWithRife. */
+export function buildKeyframeSpeedCurve(audioTimeline, { fps = 30, duration = null, normalize = null } = {}) {
+  const raw = Array.isArray(audioTimeline?.speedKeyframes) ? audioTimeline.speedKeyframes : [];
+  const effectiveDuration = Number.isFinite(Number(duration)) && Number(duration) > 0
+    ? Number(duration)
+    : Math.max(0.1, ...(Array.isArray(audioTimeline?.timeline) ? audioTimeline.timeline.map(e => Number(e.end) || 0) : []), Number(audioTimeline?.duration) || 0);
+  if (raw.length < 2) throw new Error('speedKeyframes needs at least two {t, speed} points');
+  const cleaned = raw.map((k, i) => {
+    const t = Number(k?.t), speed = Number(k?.speed);
+    if (!Number.isFinite(t) || !Number.isFinite(speed)) throw new Error(`speedKeyframes[${i}]: t and speed must be finite numbers`);
+    return { t: Math.max(0, Math.min(effectiveDuration, t)), speed: Math.max(0, Math.min(8, speed)) };
+  }).sort((a, b) => a.t - b.t || a.speed - b.speed);
+  // Later keyframe wins at identical t.
+  const dedup = []; for (const k of cleaned) { const prev = dedup[dedup.length - 1]; if (prev && Math.abs(prev.t - k.t) < 1e-9) dedup[dedup.length - 1] = { ...k }; else dedup.push({ ...k }); }
+  if (dedup.length < 2) throw new Error('speedKeyframes needs at least two distinct times');
+  const lastT = dedup[dedup.length - 1].t;
+  const keyframes = [{ t: 0, speed: dedup[0].speed }, ...dedup.filter(k => k.t > 0 && k.t < effectiveDuration)];
+  if (lastT < effectiveDuration - 1e-9) keyframes.push({ t: effectiveDuration, speed: dedup[dedup.length - 1].speed });
+  else keyframes.push({ t: effectiveDuration, speed: dedup[dedup.length - 1].speed });
+  const tEnd = Math.max(effectiveDuration, lastT);
+  const shouldNormalize = normalize == null ? Boolean(audioTimeline?.normalizeSpeed !== false) : Boolean(normalize);
+  const n = Math.ceil(effectiveDuration * fps) + 1, rawSpeeds = [];
+  for (let k = 0; k < n; k++) rawSpeeds.push(Math.max(0, Math.min(8, pchipInterpolate(keyframes, k / fps))));
+  const authoredSpeeds = [...rawSpeeds];
+  let consumption = 0; for (let k = 1; k < n; k++) consumption += ((rawSpeeds[k - 1] + rawSpeeds[k]) / 2) / fps;
+  if (shouldNormalize) {
+    if (consumption <= 1e-9) throw new Error('speedKeyframes integrate to zero source motion (all speeds are 0)');
+    const scale = effectiveDuration / consumption;
+    for (let k = 0; k < n; k++) rawSpeeds[k] *= scale;
+  }
+  const speedScale = shouldNormalize ? effectiveDuration / consumption : 1;
+  let sourceTime = 0; const keypoints = [];
+  for (let k = 0; k < n; k++) {
+    if (k > 0) sourceTime += ((rawSpeeds[k - 1] + rawSpeeds[k]) / 2) / fps;
+    keypoints.push({ t: Number((k / fps).toFixed(4)), speed: Number(rawSpeeds[k].toFixed(4)), sourceTime: Number(sourceTime.toFixed(4)) });
+  }
+  const rampWindows = []; let winStart = null;
+  for (let k = 0; k < n; k++) {
+    const moving = Math.abs(authoredSpeeds[k] - 1) > 1e-6;
+    if (moving && winStart == null) winStart = k / fps;
+    if (!moving && winStart != null) { rampWindows.push({ start: Number(winStart.toFixed(4)), end: Number((k / fps).toFixed(4)) }); winStart = null; }
+  }
+  if (winStart != null) rampWindows.push({ start: Number(winStart.toFixed(4)), end: Number((effectiveDuration).toFixed(4)) });
+  return { fps, mode: 'keyframes', baselineSpeed: 1, slowmoFactor: Math.min(...rawSpeeds), whipFactor: Math.max(...rawSpeeds), minRampGap: 0,
+    rampFrames: { lead: 0, drop: 0, hold: 0, recovery: 0 }, rampWindows, peaks: [], candidatePeaks: [], skippedPeaks: [],
+    duration: Number(effectiveDuration.toFixed(3)), normalize: shouldNormalize, speedScale: Number(speedScale.toFixed(5)),
+    keyframes, rawKeyframes: raw, speedKeyframes: dedup, keypoints };
+}
+
 /** Deterministic cache key for a retime run (no timestamps). */
 export function rifeCacheSignature(input) {
   return createHash('sha1').update(JSON.stringify(input)).digest('hex').slice(0, 16);
@@ -225,11 +302,16 @@ export function defaultRifePaths() {
 
 /** Blend the two pool frames around a fractional position. A hard floor/round
  *  here creates repeated frames and a visible cadence stutter at 1080p. */
-async function writePoolSample(poolDir, pool, position, dest) {
+export async function writePoolSample(poolDir, pool, position, dest) {
   const a = Math.max(0, Math.min(pool.length - 1, Math.floor(position)));
   const b = Math.min(pool.length - 1, a + 1), mix = Math.max(0, Math.min(1, position - a));
   if (mix <= 0.0005 || a === b) { copyFileSync(path.join(poolDir, pool[a]), dest); return { a, b: a, mix: 0 }; }
-  await sharp(path.join(poolDir, pool[a])).composite([{ input: path.join(poolDir, pool[b]), blend: 'over', opacity: mix }]).png().toFile(dest);
+  // sharp's composite `opacity` is not applied to opaque PNG inputs in this version
+  // (it silently returned the overlay frame, which stepped every retime ramps into
+  // duplicates). Carry the blend weight in the overlay alpha channel instead:
+  // over(base, alpha=mix) = base*(1-mix) + overlay*mix.
+  const overlay = await sharp(path.join(poolDir, pool[b])).removeAlpha().ensureAlpha(mix).png().toBuffer();
+  await sharp(path.join(poolDir, pool[a])).composite([{ input: overlay, blend: 'over' }]).png().toFile(dest);
   return { a, b, mix };
 }
 
@@ -255,7 +337,10 @@ export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, s
   if (nU > 1) run(rifeExe, ['-i', uniqueDir, '-o', poolDir, '-n', String(poolCount), '-m', model, '-g', '0', '-j', '1:2:2', '-f', '%08d.png']);
   else copyFileSync(path.join(uniqueDir, 'u-00001.png'), path.join(poolDir, '00000001.png'));
   const pool = readdirSync(poolDir).filter(f => /\.(png|jpg)$/i.test(f)).sort();
-  const curve = buildBeatSpeedCurve(audioTimeline, { fps, slowmoFactor, duration: frameCount / fps });
+  const keyframed = Array.isArray(audioTimeline?.speedKeyframes) && audioTimeline.speedKeyframes.length >= 2;
+  const curve = keyframed
+    ? buildKeyframeSpeedCurve(audioTimeline, { fps, duration: frameCount / fps, normalize: audioTimeline?.normalizeSpeed !== false })
+    : buildBeatSpeedCurve(audioTimeline, { fps, slowmoFactor, duration: frameCount / fps });
   const keepOnlyRamps = Boolean(preserveOutsideRamps) && Array.isArray(curve.rampWindows) && curve.rampWindows.length > 0;
   const schedule = [];
   for (let k = 0; k < frameCount; k++) {
@@ -297,7 +382,7 @@ export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, s
   // compressed again before ProCompositor and the final delivery encode.
   run(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-framerate', String(fps), '-i', path.join(frameDir, 'frame-%04d.png'),
     '-c:v', 'libx264', '-preset', 'veryfast', ...(intermediateLossless ? ['-crf', '0', '-pix_fmt', 'yuv444p'] : ['-pix_fmt', 'yuv420p', '-crf', '18']), '-an', retimedVideo]);
-  const plan = { schema: RIFE_PLAN_SCHEMA, fps, slowmoFactor, whipFactor: curve.whipFactor, baselineSpeed: curve.baselineSpeed, rampFrames: curve.rampFrames, rampWindows: curve.rampWindows, preserveOutsideRamps: keepOnlyRamps, dedupThreshold, dedupe, maxFlowMae, slowmoBypassRelax: SLOWMO_BYPASS_RELAX, slowmoBypassMaxSpeed: SLOWMO_BYPASS_MAX_SPEED, intermediateLossless, smoothCadence, originalOutsideRampFrames: schedule.filter(s => s.sampleKind === 'original-outside-ramp').length, largeMotionBypassFrames: schedule.filter(s => s.sampleKind === 'large-motion-bypass').length, minRampGap: curve.minRampGap, factor,
+  const plan = { schema: RIFE_PLAN_SCHEMA, fps, curveMode: keyframed ? 'keyframes' : 'hardImpact', speedKeyframes: keyframed ? curve.keyframes : null, normalizeSpeed: keyframed ? curve.normalize : null, speedScale: keyframed ? curve.speedScale : null, slowmoFactor, whipFactor: curve.whipFactor, baselineSpeed: curve.baselineSpeed, rampFrames: curve.rampFrames, rampWindows: curve.rampWindows, preserveOutsideRamps: keepOnlyRamps, dedupThreshold, dedupe, maxFlowMae, slowmoBypassRelax: SLOWMO_BYPASS_RELAX, slowmoBypassMaxSpeed: SLOWMO_BYPASS_MAX_SPEED, intermediateLossless, smoothCadence, originalOutsideRampFrames: schedule.filter(s => s.sampleKind === 'original-outside-ramp').length, largeMotionBypassFrames: schedule.filter(s => s.sampleKind === 'large-motion-bypass').length, minRampGap: curve.minRampGap, factor,
     sourceFrames: frameCount, uniqueFrames: nU, duplicateFrames: dedup.duplicates, poolCount: pool.length, peaks: curve.peaks, schedule, curve: curve.keypoints };
   writeFileSync(path.join(outDir, 'rife-plan.json'), JSON.stringify(plan, null, 1));
   writeFileSync(path.join(outDir, 'rife-timeline.json'), JSON.stringify(curve, null, 1));
