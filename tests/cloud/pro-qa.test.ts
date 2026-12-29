@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { analyzeFrame, auditFrames, laplacianVariance } from '../../skills/openmotion-recreate/assets/effects/pro/pro-qa.mjs';
+import { analyzeCadenceGrayFrames, DEFAULT_CADENCE_THRESHOLDS } from '../../skills/openmotion-recreate/assets/effects/pro/pro-qa.mjs';
 
 const W = 64, H = 48;
 function frame(paint: (x: number, y: number) => [number, number, number]) {
@@ -130,4 +131,26 @@ test('Stage 17 Fast Pre-Flight selects up to 12 unique beat peaks and preset bou
   assert.ok(times.some((t: number) => Math.abs(t - 3.2) < 0.05), 'preset boundary included');
   assert.equal(new Set(times).size, times.length);
   assert.ok(times.every((t: number) => t >= 0 && t < 4.5));
+});
+
+const tinyFrames = (values: number[]) => values.map(v => new Uint8Array(64 * 36).fill(v));
+
+test('cadence QA: smooth motion passes, hold/skip pairs warn, static clips do not', () => {
+  const smooth = analyzeCadenceGrayFrames(tinyFrames([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22]));
+  assert.equal(smooth.frames, 12);
+  assert.equal(smooth.pairs, 11);
+  assert.equal(smooth.repeatedPairs, 0);
+  assert.equal(smooth.status, 'PASS');
+  assert.ok(smooth.medianMaePermille > 7, 'motion measured in permille: ' + smooth.medianMaePermille);
+  const held = analyzeCadenceGrayFrames(tinyFrames([0, 1, 2, 3, 3, 5, 6, 6, 8, 9, 9, 11]));
+  assert.ok(held.repeatedPairs >= 3, 'three hold pairs: ' + JSON.stringify(held));
+  assert.ok(held.repeatShare >= DEFAULT_CADENCE_THRESHOLDS.minRepeatShare);
+  assert.equal(held.status, 'WARN');
+  assert.ok(held.warnings.some((w: any) => w.code === 'CADENCE_REPEATED_FRAMES'));
+  const still = analyzeCadenceGrayFrames(tinyFrames(Array(12).fill(100)));
+  assert.equal(still.repeatedPairs, still.pairs);
+  assert.equal(still.status, 'PASS', 'an intentionally static clip is not flagged');
+  assert.equal(still.warnings.length, 0);
+  const tooShort = analyzeCadenceGrayFrames(tinyFrames([0, 50, 50, 100]));
+  assert.equal(tooShort.status, 'PASS', 'clips shorter than minPairs are not judged');
 });

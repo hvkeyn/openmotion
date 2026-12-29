@@ -1,4 +1,4 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
@@ -116,8 +116,23 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
       const hud = document.createElement('canvas'); hud.width = W; hud.height = H; const hg = hud.getContext('2d')!;
       hg.clearRect(0, 0, W, H); hg.fillStyle = 'rgb(0,255,0)'; hg.fillRect(0, 0, 30, 30);
       comp5.setHudOverlay(hud); comp5.render({ ...base }); rd = readPixels(); const hudTopLeft = rd(10, 10); const hudCenter = rd(80, 50); const hudLast = comp5.lastFrame;
+      // Stage 35: negative impact frame + temporal echo/trail (screen blend of the previous composed frame).
+      const comp6 = new ProCompositor(canvas); comp6.setTexture(0, bg); comp6.setTexture(1, bg);
+      comp6.render({ ...base, invert: 1 }); rd = readPixels(); const invertTopLeft = rd(10, 10);
+      comp6.render({ ...base }); rd = readPixels(); const afterInvertTopLeft = rd(10, 10);
+      const comp7 = new ProCompositor(canvas); comp7.setTexture(0, bg); comp7.setTexture(1, bg);
+      comp7.render({ ...base, time: 0, trail: 0.6, trailGain: 1, frameStep: 1 / 30 }); rd = readPixels(); const trailFirst = rd(10, 10);
+      comp7.setTexture(0, black); comp7.setTexture(1, black);
+      comp7.render({ ...base, time: 1 / 30, trail: 0.6, trailGain: 1, frameStep: 1 / 30 }); rd = readPixels(); const trailSecond = rd(10, 10); const trailSecondFrame = comp7.lastFrame.trail;
+      comp7.render({ ...base, time: 5, trail: 0.6, trailGain: 1, frameStep: 1 / 30 }); rd = readPixels(); const trailJump = rd(10, 10);
+      // An invert impact frame must not poison the trail history with inverted colours.
+      const comp8 = new ProCompositor(canvas); comp8.setTexture(0, bg); comp8.setTexture(1, bg);
+      comp8.render({ ...base, time: 0, invert: 1, trail: 0.6, trailGain: 1, frameStep: 1 / 30 }); rd = readPixels(); const invertWithTrail = rd(10, 10);
+      comp8.setTexture(0, black); comp8.setTexture(1, black);
+      comp8.render({ ...base, time: 1 / 30, trail: 0.6, trailGain: 1, frameStep: 1 / 30 }); rd = readPixels(); const trailAfterInvert = rd(10, 10);
       return { plain, wrapped, withMid, patternPlain, patternSharp, patternLut, flareBase, flareHalation, flareStreak, zoomCap, motionCap, motionFg,
-        maskOnlyLast, maskOnlyInterior, maskOnlyHazePlain, maskOnlyHazeGuarded, debandLast, depthLast, hudLast, hudTopLeft, hudCenter };
+        maskOnlyLast, maskOnlyInterior, maskOnlyHazePlain, maskOnlyHazeGuarded, debandLast, depthLast, hudLast, hudTopLeft, hudCenter,
+        invertTopLeft, afterInvertTopLeft, trailFirst, trailSecond, trailSecondFrame, trailJump, invertWithTrail, trailAfterInvert };
     });
 
     // 1) Orientation: the DOM top-left quadrant of the source must stay top-left after the WebGL pass.
@@ -168,9 +183,17 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
     assert.equal(result.hudLast.hud, true);
     assert.ok(result.hudTopLeft[1] > 190 && result.hudTopLeft[0] < 90, 'HUD alpha=1 must cover the top-left background: ' + result.hudTopLeft);
     assert.ok(isYellow(result.hudCenter), 'HUD transparent centre must leave the yellow FG untouched: ' + result.hudCenter);
+    // 11) Stage 35: negative impact frame + temporal echo/trail with deterministic history reset.
+    assert.ok(result.invertTopLeft[0] < 70 && result.invertTopLeft[1] > 190 && result.invertTopLeft[2] > 190, 'invert:1 turns red into cyan: ' + result.invertTopLeft);
+    assert.ok(isRed(result.afterInvertTopLeft), 'invert returns to the normal grade when off: ' + result.afterInvertTopLeft);
+    assert.ok(isRed(result.trailFirst), 'first trail frame is unaffected (fresh history): ' + result.trailFirst);
+    assert.equal(result.trailSecondFrame.applied, 0.6);
+    assert.ok(result.trailSecond[0] > 100, 'echo keeps the previous red frame over black at 0.6: ' + result.trailSecond);
+    assert.ok(result.trailJump[0] < 20, 'a time jump resets the trail history: ' + result.trailJump);
+    assert.ok(result.invertWithTrail[0] < 70 && result.invertWithTrail[1] > 190 && result.invertWithTrail[2] > 190, 'an invert frame still displays inverted: ' + result.invertWithTrail);
+    assert.ok(result.trailAfterInvert[0] > 100 && result.trailAfterInvert[1] < 70, 'trail history stores the normal frame, not the inverted one: ' + result.trailAfterInvert);
   } finally {
     if (browser) await browser.close();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
-

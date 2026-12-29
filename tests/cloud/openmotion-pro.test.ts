@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PRO_RUN_SCHEMA, parseProArgs, buildRunConfig, buildDefaultTimeline, resolveRenderTempDir, getMaskConfidence, buildSceneHtml, finalMuxTarget, mattingCacheSignature } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
+import { PRO_RUN_SCHEMA, parseProArgs, buildRunConfig, buildDefaultTimeline, resolveRenderTempDir, getMaskConfidence, buildSceneHtml, finalMuxTarget, mattingCacheSignature, parseTrailShift } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
 import { PRO_PRESETS, applyDofGate, DOF_PRESET_NAMES } from '../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs';
 import { normalizeProMode, DEFAULT_PRO_MODE, summarizeProRunManifest } from '../../shared/pro-mode.ts';
 import { buildEditPlan } from '../../skills/openmotion-recreate/scripts/reference_combine.mjs';
@@ -280,6 +280,45 @@ test('sfx cue layer CLI wiring', () => {
   assert.equal(args.sfx, 'cues.json');
   assert.equal(buildRunConfig(args).sfx, path.resolve('cues.json'));
   assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4'])).sfx, null);
+});
+
+test('echo/trail and SFX stem flags are parsed, clamped and wired into the scene', () => {
+  const args = parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--trail', '0.35', '--trail-shift', '0.01,-0.02', '--trail-gain', '0.4', '--sfx-stems', '--no-cadence']);
+  const cfg = buildRunConfig(args);
+  assert.equal(cfg.trail, 0.35);
+  assert.deepEqual(cfg.trailShift, [0.01, -0.02]);
+  assert.equal(cfg.trailGain, 0.4);
+  assert.equal(cfg.sfxStems, true);
+  assert.equal(cfg.cadence, false);
+  assert.equal(parseTrailShift('0.2,0.2').length, 2);
+  assert.equal(parseTrailShift('0.5,0'), null);
+  assert.equal(parseTrailShift('y'), null);
+  assert.throws(() => parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--trail', '1.5']));
+  assert.throws(() => parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--trail-shift', '9,0']));
+  assert.throws(() => parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--trail-gain', '1.5']));
+  const big = buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4']));
+  assert.equal(big.trail, 0);
+  assert.equal(big.trailGain, 0.65, 'trail gain defaults to a subtle 0.65');
+  assert.equal(big.cadence, true, 'cadence audit is on by default');
+  const html = buildSceneHtml({ timeline: [], overrides: {}, fps: 30, frames: 30, width: 64, height: 64, duration: 1, hasMatting: false,
+    trail: { amount: 0.4, shift: [0.01, 0], gain: 0.5 } });
+  assert.ok(html.includes('const TRAIL = {"amount":0.4,"shift":[0.01,0],"gain":0.5};'));
+  assert.ok(html.includes('trail: Number(TRAIL && TRAIL.amount) || 0'));
+  assert.ok(html.includes('trailGain: TRAIL && TRAIL.gain'));
+  assert.ok(html.includes('frameStep: 1 / FPS'));
+});
+
+test('invertImpact preset emits a decaying invert amount that overrides can tune', () => {
+  const start: any = (PRO_PRESETS as any).invertImpact.evaluate(0, { intensity: 1 });
+  const later: any = (PRO_PRESETS as any).invertImpact.evaluate(0.25, { intensity: 1 });
+  assert.ok(start.invert > 0.9, 'impact frame starts fully inverted: ' + start.invert);
+  assert.ok(later.invert < 0.1, 'inversion decays over the next frames: ' + later.invert);
+  const low: any = (PRO_PRESETS as any).invertImpact.evaluate(0, { intensity: 0.2 });
+  assert.ok(low.invert < start.invert, 'intensity scales the flash');
+  const tuned: any = (PRO_PRESETS as any).invertImpact.evaluate(0, { intensity: 1 }, { invertMul: 0.5 });
+  assert.ok(tuned.invert <= 0.5 + 1e-9, 'invertMul override caps the flash');
+  const plain: any = (PRO_PRESETS as any).smoothFlow.evaluate(0.5, {});
+  assert.equal(plain.invert ?? 0, 0, 'other presets stay un-inverted');
 });
 
 test('scene frame selection rounds millisecond-precision HyperFrames times', () => {

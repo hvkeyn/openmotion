@@ -111,6 +111,9 @@ uniform float uHasDepth, uDepthStrength, uDofFocusDistance, uDebandStrength, uHa
 uniform vec2 uParallaxOffset, uHudShake, uHudParallaxOffset;
 uniform vec3 uWrapTint;
 uniform float uContrast, uSaturation, uVignette, uGrain, uTime;
+uniform float uTrailAmount, uTrailGain;
+uniform vec2 uTrailShift;
+uniform sampler2D uTrail;
 out vec4 outColor;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
 vec3 screenBlend(vec3 a, vec3 b) { return 1.0 - (1.0 - clamp(a, 0.0, 1.0)) * (1.0 - clamp(b, 0.0, 1.0)); }
@@ -425,12 +428,29 @@ void main() {
       finalCol = mix(origMat, recol, matMix);
     }
   }
+  // Stage 35: temporal echo / trail from the previous composed frame (screen blend,
+  // optional uv shift for a directional smear) and a short negative impact flash.
+  if (uTrailAmount > 0.0005) {
+    vec3 trailPrev = texture(uTrail, clamp(uv + uTrailShift, 0.0, 1.0)).rgb * clamp(uTrailGain, 0.0, 1.0);
+    finalCol = mix(finalCol, screenBlend(finalCol, trailPrev), clamp(uTrailAmount, 0.0, 1.0));
+  }
   // Stage 17.2: crisp HUD on top of everything (no zoom blur, RGB split, deband, glow ring).
   if (uHasHud > 0.5) {
     vec4 h = texture(uHud, hudUv(uv));
     finalCol = mix(finalCol, clamp(h.rgb, 0.0, 1.0), clamp(h.a, 0.0, 1.0));
   }
   outColor = vec4(clamp(finalCol, 0.0, 1.0), 1.0);
+}`;
+
+/** Tiny passthrough used to blit the trail target to the canvas. */
+const BLIT_FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+uniform float uInvert;
+in vec2 vUv; out vec4 outColor;
+void main() {
+  vec3 c = texture(uTex, vUv).rgb;
+  outColor = vec4(mix(c, vec3(1.0) - clamp(c, 0.0, 1.0), clamp(uInvert, 0.0, 1.0)), 1.0);
 }`;
 
 function compile(gl, type, source) {
@@ -478,7 +498,7 @@ export class ProCompositor {
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true });
     if (!gl) throw new Error('WebGL2 is not available');
     this.gl = gl;
-    this.programs = { scene: program(gl, SCENE_FRAG), down: program(gl, DOWN_FRAG), up: program(gl, UP_FRAG), final: program(gl, FINAL_FRAG) };
+    this.programs = { scene: program(gl, SCENE_FRAG), down: program(gl, DOWN_FRAG), up: program(gl, UP_FRAG), final: program(gl, FINAL_FRAG), blit: program(gl, BLIT_FRAG) };
     const buffer = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
     this.attributes = {};
@@ -498,6 +518,9 @@ export class ProCompositor {
     let dw = w, dh = h;
     for (let i = 0; i < 4; i++) { dw = Math.max(1, Math.floor(dw / 2)); dh = Math.max(1, Math.floor(dh / 2)); this.down.push(this.target(dw, dh)); }
     for (let i = 0; i < 3; i++) this.up.push(this.target(this.down[i].w, this.down[i].h));
+    // Ping-pong targets for the optional temporal echo/trail (previous composed frame).
+    this.trailA = this.target(w, h); this.trailB = this.target(w, h);
+    this.trailRead = this.trailA; this.trailWrite = this.trailB; this.lastTrailTime = null;
     // Wrap pyramid: scene RGB + foreground alpha (stored in the scene target's alpha) at half, quarter and eighth.
     this.wrap = [];
     let fw = w, fh = h;
@@ -606,7 +629,21 @@ export class ProCompositor {
       debandStrength = 0, depthStrength = 0, parallaxOffset = [0, 0], hudParallaxScale = 1.035, hudParallaxOffset = [0, 0],
       materialAmount = 0, materialHueCenter = 0.08, materialHueWidth = 0.05, materialSatMin = 0.10, materialValMin = 0.12, materialValMax = 0.95,
       materialTargetHue = 0.42, materialTargetSat = 0.7, materialValueMul = 1.0, materialValueLift = 0.0, materialFlowHue = 0.04, materialFlowFreq = 2.0, materialFlowSkew = 0.5,
-      materialFlowSpeed = 0.22, materialGlow = 0.3, materialStream = 0.0, materialMaskInvert = false, materialLiquid = false, materialRootStart = 0.12, materialRootEnd = 0.42, alphaCrisp = 0 } = options;
+      materialFlowSpeed = 0.22, materialGlow = 0.3, materialStream = 0.0, materialMaskInvert = false, materialLiquid = false, materialRootStart = 0.12, materialRootEnd = 0.42, alphaCrisp = 0,
+      invert = 0, trail = 0, trailShift = [0, 0], trailGain = 0.65, frameStep = 0 } = options;
+    // Stage 35: temporal echo/trail. The history target holds the previous composed
+    // frame; a jump in time (preflight, seeking, re-render of the same frame) starts a
+    // fresh history so outputs stay deterministic instead of smearing across seeks.
+    const trailAmount = Math.max(0, Math.min(0.95, Number(trail) || 0));
+    const trailOn = trailAmount > 0.001;
+    const invertAmount = Math.max(0, Math.min(1, Number(invert) || 0));
+    // The negative flash is applied in the final blit, after the history target
+    // has stored the normal-colour frame, so an impact frame never leaves a
+    // negative-coloured echo behind it.
+    const compositeTarget = trailOn || invertAmount > 0.001;
+    const trailPrev = this.lastTrailTime;
+    const trailReset = trailPrev === null || time <= trailPrev + 1e-5 || (frameStep > 0 && time - trailPrev > frameStep * 1.5);
+    const trailApplied = trailOn && !trailReset ? trailAmount : 0;
     const LUT = { none: 0, tealOrange: 1, bleachBypass: 2, goldenHour: 3, coldSteel: 4, vibrantAnime: 5 };
     const lutIndex = typeof options.colorLutPreset === 'string' ? (LUT[options.colorLutPreset] ?? 0) : Number(options.colorLutPreset ?? 0);
     // Z-depth to defocus: pro-math.depthOfFieldPx(depth, focus, aperture), clamped to blurRadius px.
@@ -673,8 +710,9 @@ export class ProCompositor {
       gl.uniform2f(u.uTexel, 1 / target.w, 1 / target.h); gl.uniform1f(u.uRadius, bloomRadius);
       this.draw('up'); lower = target;
     }
-    // 4. final composite to the canvas
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h);
+    // 4. final composite: to the canvas directly, or into the trail write target
+    // when echo or the invert flash needs the blit pass below.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, compositeTarget ? this.trailWrite.fbo : null); gl.viewport(0, 0, w, h);
     this.setProgram('final'); const f = U.final;
     this.bind(0, this.scene.texture, f.uScene); this.bind(1, lower.texture, f.uBloom);
     if (this.tex[2]) this.bind(2, this.tex[2], f.uFg);
@@ -713,10 +751,31 @@ export class ProCompositor {
     gl.uniform1f(f.uLetterboxRatio, letterboxRatio); gl.uniform1f(f.uColorLutPreset, lutIndex);
     gl.uniform1f(f.uContrast, contrast); gl.uniform1f(f.uSaturation, saturation); gl.uniform1f(f.uVignette, vignette);
     gl.uniform1f(f.uGrain, grain); gl.uniform1f(f.uTime, time);
+    this.bind(9, this.trailRead.texture, f.uTrail);
+    gl.uniform1f(f.uTrailAmount, trailApplied);
+    gl.uniform2f(f.uTrailShift, Number(trailShift?.[0]) || 0, Number(trailShift?.[1]) || 0);
+    gl.uniform1f(f.uTrailGain, Math.max(0, Math.min(1, Number(trailGain) || 0)));
     this.draw('final');
+    if (compositeTarget) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h);
+      this.setProgram('blit'); const b = U.blit;
+      this.bind(0, this.trailWrite.texture, b.uTex);
+      gl.uniform1f(b.uInvert, invertAmount);
+      this.draw('blit');
+      if (trailOn) {
+        const swap = this.trailRead; this.trailRead = this.trailWrite; this.trailWrite = swap;
+        this.lastTrailTime = time;
+      } else {
+        this.lastTrailTime = null;
+      }
+    } else {
+      this.lastTrailTime = null;
+    }
     this.lastBloom = { levels: this.down.map(level => level.w + 'x' + level.h), float: this.floatTargets };
     this.lastFrame = { canvas: { width: w, height: h }, scene: { width: this.scene.w, height: this.scene.h }, final: { width: w, height: h }, maskOnly,
       depth: Boolean(this.hasDepth && this.tex[4]), hud: Boolean(this.hasHud && this.tex[5]), debandStrength: Number(debandStrength),
+      trail: { requested: trailAmount, applied: trailApplied, gain: Math.max(0, Math.min(1, Number(trailGain) || 0)), reset: trailOn ? trailReset : null },
+      invert: Math.max(0, Math.min(1, Number(invert) || 0)),
       zoomBlur: zoomInfo, radialBlur: Math.max(0, Number(radialBlur) || 0), motionBlur: { requestedShiftPx: Number(motionInfo.rawShiftPx.toFixed(4)), appliedShiftPx: Number(motionInfo.appliedShiftPx.toFixed(4)),
         maxPx: blurBudget, samples } };
   }

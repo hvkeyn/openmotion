@@ -16,19 +16,35 @@
  * adds a short flash/whip accent right after each cut (for `--timeline`).
  *
  * CLI:
- *   node pro-amv.mjs cues --audio-timeline t.json --cuts "0.5,1.2" [--duration 2]
+ *   node pro-amv.mjs cues --audio-timeline t.json [--video clip.mp4] --cuts "0.5,1.2" [--duration 2]
  *        [--intensity .6] --out cues.json
  *   node pro-amv.mjs plan --audio-timeline t.json --cuts "0.5,1.2" [--duration 2]
  *        --out-dir dir          (writes timeline.json + sfx-cues.json)
+ * --video runs FFmpeg scene detection (threshold 0.28 by default) and merges the
+ * detected cuts with --cuts; when no audio timeline is given the video duration
+ * drives the plan.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SFX_CUE_SCHEMA } from './pro-sfx.mjs';
+import { detectScenes } from './pro-montage.mjs';
 
 export const AMV_PLAN_SCHEMA = 'openmotion.amv-auto.v1';
+export const AMV_CUTS_SCHEMA = 'openmotion.amv-cuts.v1';
 const round = (v, n = 3) => Number(Number(v).toFixed(n));
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+/** Detect scene cuts for AMV planning (FFmpeg `select=gt(scene,threshold)`). */
+export function detectAmvCuts({ video, threshold = 0.28, ffmpeg = undefined, duration = null } = {}) {
+  if (!video) throw new Error('pro-amv: video is required for cut detection');
+  const t = Number(threshold);
+  const detection = detectScenes(video, { ffmpeg: ffmpeg || process.env.HYPERFRAMES_FFMPEG_PATH || 'ffmpeg',
+    threshold: Number.isFinite(t) && t > 0 && t < 1 ? t : 0.28,
+    ...(Number.isFinite(Number(duration)) && Number(duration) > 0 ? { duration: Number(duration) } : {}) });
+  return { schema: AMV_CUTS_SCHEMA, video: path.resolve(video), threshold: Number.isFinite(t) ? t : 0.28,
+    duration: detection.duration, cuts: detection.cuts, scenes: detection.scenes };
+}
 
 function toTime(c) {
   if (Number.isFinite(Number(c))) return Number(c);
@@ -65,7 +81,7 @@ function collectLowEvents(audioTimeline, duration) {
 }
 
 /** Build a deterministic AMV SFX cue sheet. Returns an openmotion.sfx-cues.v1 object. */
-export function buildAmvSfxCues({ duration, cuts = [], audioTimeline = null, intensity = 0.6, seed = 1 } = {}) {
+export function buildAmvSfxCues({ duration, cuts = [], audioTimeline = null, intensity = 0.6, seed = 1, loudnessTarget = -14 } = {}) {
   const dur = Number(duration ?? audioTimeline?.duration);
   if (!Number.isFinite(dur) || dur <= 0) throw new Error('pro-amv: duration must be > 0');
   const inten = clamp(Number.isFinite(Number(intensity)) ? Number(intensity) : 0.6, 0, 1);
@@ -144,7 +160,9 @@ export function buildAmvSfxCues({ duration, cuts = [], audioTimeline = null, int
     cuts: cutList.length, lowEvents: lowEvents.length, beats: beats.length, cueCount: cues.length,
     byFile: Object.fromEntries([...new Set(cues.map(c => c.file))].sort().map(f => [f, cues.filter(c => c.file === f).length])),
   };
-  return { schema: SFX_CUE_SCHEMA, generator: 'pro-amv/1', seed, duration: round(dur), intensity: inten, cues, stats };
+  const hasLoudness = loudnessTarget !== null && loudnessTarget !== undefined && loudnessTarget !== '' && Number.isFinite(Number(loudnessTarget));
+  return { schema: SFX_CUE_SCHEMA, generator: 'pro-amv/1', seed, duration: round(dur), intensity: inten,
+    ...(hasLoudness ? { loudnessTarget: Math.max(-31, Math.min(-8, Number(loudnessTarget))) } : {}), cues, stats };
 }
 
 /** Non-overlapping visual accent timeline: base preset plus a short accent after each cut. */
@@ -161,8 +179,12 @@ export function suggestAmvAccents({ duration, cuts = [], intensity = 0.6, basePr
     timeline.push({ preset, start: s, end: e, peak: p, intensity: intensityValue, triggerBand: 'low' });
   };
   let cursor = 0;
+  const invertAccent = accentPreset === 'invertImpact';
   for (const cut of cutList) {
-    const accentStart = Math.max(cursor, cut - 0.02);
+    // invertImpact is a single-frame negative flash at the cut itself, so the
+    // segment starts exactly on the cut (p=0 on the cut frame); other accents
+    // (flashImpact) may lead the cut by 20 ms.
+    const accentStart = Math.max(cursor, cut - (invertAccent ? 0 : 0.02));
     const accentEnd = Math.min(dur, cut + clamp(Number(accentWindow) || 0.12, 0.04, 0.6));
     if (accentStart > cursor + 0.04) {
       // keep base in chunks of at most 0.9 s so its ease/zoom restarts don't drift too far
@@ -202,29 +224,44 @@ async function main() {
   const argv = process.argv.slice(2), value = n => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined; };
   const cmd = argv[0];
   if (!cmd || argv.includes('--help') || !['cues', 'plan'].includes(cmd)) {
-    console.log('Usage: node pro-amv.mjs cues --audio-timeline <t.json> --cuts "0.5,1.2" [--duration s] [--intensity .6] --out cues.json');
-    console.log('       node pro-amv.mjs plan --audio-timeline <t.json> --cuts "0.5,1.2" [--duration s] --out-dir dir');
+    console.log('Usage: node pro-amv.mjs cues --audio-timeline <t.json> [--video clip.mp4] [--cuts "0.5,1.2"] [--duration s] [--intensity .6] --out cues.json');
+    console.log('       node pro-amv.mjs plan --audio-timeline <t.json> [--video clip.mp4] [--cuts "0.5,1.2"] [--duration s] [--accent-preset flashImpact|invertImpact] --out-dir dir');
     return;
   }
   const audioTimeline = loadTimeline(value('--audio-timeline'));
-  const cuts = parseCuts(value('--cuts'));
-  const duration = Number(value('--duration') || audioTimeline?.duration || 0);
+  let cuts = parseCuts(value('--cuts'));
+  let detected = null;
+  const video = value('--video');
+  if (video) {
+    detected = detectAmvCuts({ video, threshold: Number(value('--scene-threshold') || 0.28), ffmpeg: value('--ffmpeg') || undefined });
+    cuts = [...new Set([...cuts, ...detected.cuts])].sort((a, b) => a - b);
+  }
+  const duration = Number(value('--duration') || audioTimeline?.duration || detected?.duration || 0);
+  if (!(duration > 0)) throw new Error('duration is required: pass --duration, --audio-timeline or --video');
   const intensity = Number(value('--intensity') || 0.6);
+  const loudnessRaw = value('--loudness-target');
+  const loudnessOption = loudnessRaw === undefined ? {} : { loudnessTarget: loudnessRaw === 'none' ? null : Number(loudnessRaw) };
   if (cmd === 'cues') {
     const out = value('--out');
     if (!out) throw new Error('--out is required');
-    const result = buildAmvSfxCues({ duration, cuts, audioTimeline, intensity });
+    const result = buildAmvSfxCues({ duration, cuts, audioTimeline, intensity, ...loudnessOption });
     writeFileSync(path.resolve(out), JSON.stringify(result, null, 1));
-    console.log(JSON.stringify({ schema: result.schema, out: path.resolve(out), ...result.stats }));
+    console.log(JSON.stringify({ schema: result.schema, out: path.resolve(out), ...result.stats,
+      ...(detected ? { detectedCuts: detected.cuts } : {}) }));
   } else {
     const dir = value('--out-dir');
     if (!dir) throw new Error('--out-dir is required');
     mkdirSync(path.resolve(dir), { recursive: true });
-    const cues = buildAmvSfxCues({ duration, cuts, audioTimeline, intensity });
-    const accents = suggestAmvAccents({ duration, cuts, intensity });
+    const cues = buildAmvSfxCues({ duration, cuts, audioTimeline, intensity, ...loudnessOption });
+    const accents = suggestAmvAccents({ duration, cuts, intensity,
+      ...(value('--base-preset') ? { basePreset: value('--base-preset') } : {}),
+      ...(value('--accent-preset') ? { accentPreset: value('--accent-preset') } : {}),
+      ...(value('--accent-window') ? { accentWindow: Number(value('--accent-window')) } : {}) });
     writeFileSync(path.join(path.resolve(dir), 'sfx-cues.json'), JSON.stringify(cues, null, 1));
     writeFileSync(path.join(path.resolve(dir), 'timeline.json'), JSON.stringify(accents.timeline, null, 1));
-    console.log(JSON.stringify({ schema: AMV_PLAN_SCHEMA, outDir: path.resolve(dir), cues: cues.stats.cueCount, segments: accents.stats.segments }));
+    if (detected) writeFileSync(path.join(path.resolve(dir), 'cuts.json'), JSON.stringify(detected, null, 1));
+    console.log(JSON.stringify({ schema: AMV_PLAN_SCHEMA, outDir: path.resolve(dir), cues: cues.stats.cueCount, segments: accents.stats.segments,
+      ...(detected ? { detectedCuts: detected.cuts } : {}) }));
   }
 }
 

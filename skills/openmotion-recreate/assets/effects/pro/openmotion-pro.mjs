@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeAudio, analyzeAudio, buildAudioTimeline } from './pro-audio.mjs';
 import { mixSfx, readSfxCues } from './pro-sfx.mjs';
-import { auditFrames, selectPreflightTimes } from './pro-qa.mjs';
+import { auditFrames, selectPreflightTimes, analyzeVideoCadence, CADENCE_SCHEMA } from './pro-qa.mjs';
 import { healPresetOverrides, renderWithSelfHealing } from './pro-healer.mjs';
 import { preflightAudit } from './pro-preflight.mjs';
 import { resolveTimelineAt, applyStyleToTimeline, PRO_STYLES, PRO_PRESETS, applyDofGate, DOF_MASK_ALPHA_MAX, DOF_MASK_BOUNDARY_MIN } from './pro-presets.mjs';
@@ -39,9 +39,17 @@ export function resolveRenderTempDir(workDir, { minFreeGB = 5, tmpdirPath = tmpd
   return { tempDir, redirected: true, availableGB: Number(freeGB.toFixed(2)) };
 }
 
+/** Parse a trail shift "x,y" (uv units, -0.2..0.2). Returns [x,y] or null on invalid input. */
+export function parseTrailShift(value) {
+  if (value === null || value === undefined || value === '') return [0, 0];
+  const parts = Array.isArray(value) ? value.map(Number) : String(value).split(/[,\s]+/).filter(Boolean).map(Number);
+  if (parts.length !== 2 || parts.some(v => !Number.isFinite(v)) || parts.some(v => Math.abs(v) > 0.2)) return null;
+  return [parts[0], parts[1]];
+}
+
 export function parseProArgs(argv) {
   const out = { video: null, audio: null, out: null, fps: 30, width: 1280, matting: 'auto', maxHeal: 3, workDir: null,
-    model: null, python: null, rife: null, style: 'default', velocity: 'off', upscale: null, slowmoFactor: 0.3, motionBlur: 0, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, timeline: null, velocityTimeline: null, customBg: null, midTexture: null, rim: null, sfx: null, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false, losslessFrames: false, outCrf: 18, preflight: true };
+    model: null, python: null, rife: null, style: 'default', velocity: 'off', upscale: null, slowmoFactor: 0.3, motionBlur: 0, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, timeline: null, velocityTimeline: null, customBg: null, midTexture: null, rim: null, sfx: null, trail: 0, trailShift: null, trailGain: 0.65, sfxStems: false, cadence: true, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false, losslessFrames: false, outCrf: 18, preflight: true };
   const map = { '--video': 'video', '--audio': 'audio', '--out': 'out', '--work-dir': 'workDir', '--model': 'model', '--python': 'python', '--rife': 'rife' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -76,6 +84,11 @@ export function parseProArgs(argv) {
     else if (a === '--hud') out.hud = argv[++i];
     else if (a === '--material-grade') out.materialGrade = argv[++i];
     else if (a === '--sfx') out.sfx = argv[++i];
+    else if (a === '--sfx-stems') out.sfxStems = true;
+    else if (a === '--no-cadence') out.cadence = false;
+    else if (a === '--trail') out.trail = Number(argv[++i]);
+    else if (a === '--trail-shift') out.trailShift = argv[++i];
+    else if (a === '--trail-gain') out.trailGain = Number(argv[++i]);
     else if (a === '--motion-blur') out.motionBlur = Number(argv[++i]);
     else if (map[a]) out[map[a]] = argv[++i];
     else if (a.startsWith('--')) throw new Error('Unknown flag: ' + a);
@@ -90,6 +103,9 @@ export function parseProArgs(argv) {
   if (out.duration !== null && (!Number.isFinite(out.duration) || out.duration <= 0)) throw new Error('--duration must be > 0');
   if (out.preset !== null && !Object.prototype.hasOwnProperty.call(PRO_PRESETS, out.preset)) throw new Error('--preset must be one of ' + Object.keys(PRO_PRESETS).join('|'));
   if (out.rim !== null && (!Number.isFinite(out.rim) || out.rim < 0)) throw new Error('--rim must be >= 0');
+  if (!(Number.isFinite(out.trail) && out.trail >= 0 && out.trail <= 0.95)) throw new Error('--trail must be in 0..0.95');
+  if (out.trailShift !== null && parseTrailShift(out.trailShift) === null) throw new Error('--trail-shift must be "x,y" with values in -0.2..0.2');
+  if (!(Number.isFinite(out.trailGain) && out.trailGain >= 0 && out.trailGain <= 1)) throw new Error('--trail-gain must be in 0..1');
   if (!Number.isFinite(out.fps) || out.fps <= 0) throw new Error('--fps must be a positive number');
   if (!Number.isFinite(out.width) || out.width < 64) throw new Error('--width must be >= 64');
     if (!Number.isInteger(out.maxHeal) || out.maxHeal < 1 || out.maxHeal > 10) throw new Error('--max-heal must be an integer 1..10');
@@ -117,6 +133,9 @@ export function buildRunConfig(args) {
     timeline: args.timeline ? path.resolve(args.timeline) : null, velocityTimeline: args.velocityTimeline ? path.resolve(args.velocityTimeline) : null,
     customBg: args.customBg ? path.resolve(args.customBg) : null, midTexture: args.midTexture ? path.resolve(args.midTexture) : null, rim: args.rim ?? null, hud: args.hud ? path.resolve(args.hud) : null,
     materialGrade: args.materialGrade ? path.resolve(args.materialGrade) : null, sfx: args.sfx ? path.resolve(args.sfx) : null,
+    trail: Math.max(0, Math.min(0.95, Number(args.trail) || 0)), trailShift: parseTrailShift(args.trailShift) ?? [0, 0],
+    trailGain: Math.max(0, Math.min(1, args.trailGain ?? 0.65)),
+    sfxStems: Boolean(args.sfxStems), cadence: args.cadence !== false,
     dryRun: Boolean(args.dryRun), noCache: Boolean(args.noCache), noDedupe: Boolean(args.noDedupe), noLetterbox: Boolean(args.noLetterbox), smoothCadence: args.smoothCadence !== false,
     losslessFrames: Boolean(args.losslessFrames), outCrf: args.outCrf ?? 18, preflight: args.preflight !== false };
 }
@@ -247,7 +266,7 @@ const HUD_SOURCE = [
   '}',
 ];
 
-export function buildSceneHtml({ timeline, overrides, fps, frames, width, height, duration, hasMatting, customBg = null, midTexture = null, rimIntensity = null, maskConfidence = null, noLetterbox = false, flowFrames = [], frameExt = 'jpg', hasDepth = false, customBgSeq = false, midSeq = false, hud = null, audioData = null, preflightFrameIndices = null, materialGrade = null, materialMask = null, materialMaskSeq = false }) {
+export function buildSceneHtml({ timeline, overrides, fps, frames, width, height, duration, hasMatting, customBg = null, midTexture = null, rimIntensity = null, maskConfidence = null, noLetterbox = false, flowFrames = [], frameExt = 'jpg', hasDepth = false, customBgSeq = false, midSeq = false, hud = null, audioData = null, preflightFrameIndices = null, materialGrade = null, materialMask = null, materialMaskSeq = false, trail = null }) {
   const L = [];
   // Strong beats are read from the pre-style entry metadata (applyStyleToTimeline
   // keeps originalPreset/peak/intensity). Weak 0.39вЂ“0.47 hits stay completely still.
@@ -286,6 +305,7 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     'const MID_SEQ = ' + (midSeq ? 'true' : 'false') + ';',
     'const HUD = ' + JSON.stringify(hud || { enabled: false }) + ';',
     'const AUDIO = ' + JSON.stringify(audioData || {}) + ';',
+    'const TRAIL = ' + JSON.stringify(trail || null) + ';',
     'const MATERIAL_GRADE = ' + JSON.stringify(materialGrade || null) + ';',
     'const MATERIAL_MASK = ' + JSON.stringify(materialMask) + ';',
     'const MATERIAL_MASK_SEQ = ' + (materialMaskSeq ? 'true' : 'false') + ';',
@@ -345,7 +365,7 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
     '  if (ALPHA_CRISP > 0) o.alphaCrisp = ALPHA_CRISP;',
     '  if (depths) { if (o.depthStrength === undefined) o.depthStrength = 0.06; if (o.parallaxOffset === undefined) o.parallaxOffset = [-0.02, 0]; }',
     '  if (HUD && HUD.enabled) { drawHud(t); comp.setHudOverlay(hudCanvas); }',
-    '  comp.render({ time: t, ...o, mix: HAS_MATTING ? 0 : (flow ? flow.mix : 1), maskOnly: MASK_ONLY });',
+    '  comp.render({ time: t, ...o, mix: HAS_MATTING ? 0 : (flow ? flow.mix : 1), maskOnly: MASK_ONLY, trail: Number(TRAIL && TRAIL.amount) || 0, trailShift: (TRAIL && TRAIL.shift) || [0, 0], trailGain: TRAIL && TRAIL.gain !== undefined ? Number(TRAIL.gain) : 0.65, frameStep: 1 / FPS });',
     '}',
     'window.__proRenderAt = renderAt;',
     'window.__timelines = window.__timelines || {};',
@@ -357,7 +377,7 @@ export function buildSceneHtml({ timeline, overrides, fps, frames, width, height
   return L.join('\n');
 }
 
-async function qaVideo({ workDir, video, timeline, fps, frames, hasMatting, width, height, python, ffmpeg, frameExt = 'jpg', flowFrames = [] }) {
+async function qaVideo({ workDir, video, timeline, fps, frames, hasMatting, width, height, python, ffmpeg, frameExt = 'jpg', flowFrames = [], cadence = true }) {
   const qaDir = path.join(workDir, 'qa');
   rmSync(qaDir, { recursive: true, force: true }); mkdirSync(qaDir, { recursive: true });
   const duration = frames / fps;
@@ -366,12 +386,16 @@ async function qaVideo({ workDir, video, timeline, fps, frames, hasMatting, widt
   // measured sharpness loss vs a single source frame is expected. Mark the
   // whole intentional window, not only its three radial-blur frames.
   const intentionalBlurFrames = new Set((flowFrames ?? []).map(f => f.frame));
+  const effectExempt = [];
   const framesQa = [], maskPairs = [], refPairs = [];
   for (let i = 0; i < count; i++) {
     const t = Number((((i + 0.5) * duration) / count).toFixed(3)), file = `t${i}.rgba`;
     const r = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(t), '-i', video, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgba', path.join(qaDir, file)], { encoding: 'utf8' });
     if (r.status !== 0) throw new Error('QA frame extract failed: ' + String(r.stderr).slice(0, 200));
     const seg = resolveTimelineAt(timeline, t), index = Math.min(frames - 1, Math.floor(t * fps));
+    // invertImpact is an intentional single-frame negative flash: colour/sharpness
+    // QA of that frame would grade the effect itself, so sample the surrounding look.
+    if (seg.preset === 'invertImpact') { effectExempt.push({ t, preset: seg.preset }); continue; }
     const entry = { file, t, preset: seg.preset, referenceFile: `ref${i}.rgba` };
     if (intentionalBlurFrames.has(index)) entry.sharpnessExempt = true;
     if (seg.preset === 'hardImpact' && Number.isFinite(seg.peak) && Math.abs(t - seg.peak) <= 0.08) entry.peak = true;
@@ -389,6 +413,11 @@ async function qaVideo({ workDir, video, timeline, fps, frames, hasMatting, widt
   }
   writeFileSync(path.join(qaDir, 'index.json'), JSON.stringify({ width, height, frames: framesQa }));
   const report = await auditFrames(qaDir, []);
+  if (effectExempt.length) report.effectExempt = effectExempt;
+  if (cadence !== false) {
+    try { report.cadence = analyzeVideoCadence(video, { ffmpeg, fps }); }
+    catch (error) { report.cadence = { schema: CADENCE_SCHEMA, status: 'ERROR', error: String(error?.message ?? error) }; }
+  }
   writeFileSync(path.join(qaDir, 'qa-report.json'), JSON.stringify(report, null, 1));
   return report;
 }
@@ -568,12 +597,13 @@ export async function runPipeline(config) {
   const history = [];
   const authoredOverrides = config.timeline && timelineData.overrides && typeof timelineData.overrides === 'object' ? timelineData.overrides : {};
   const pfTimes = config.preflight !== false ? selectPreflightTimes(timeline, duration, { max: 12 }) : [];
-  const pfIndices = [...new Set(pfTimes.map(t => Math.min(frames - 1, Math.floor(t * fps + 1e-6))))].sort((a, b) => a - b);
+  const pfIndices = [...new Set(pfTimes.map(t => Math.min(frames - 1, Math.round(t * fps))))].sort((a, b) => a - b);
+  const trailConfig = config.trail > 0 ? { amount: config.trail, shift: config.trailShift, gain: config.trailGain } : null;
   let healOverrides = authoredOverrides, preflight = null, preflightMs = 0;
   if (config.preflight !== false) {
     try {
       for (let attempt = 1; attempt <= 2; attempt++) {
-        writeFileSync(path.join(siteDir, 'preflight.html'), buildSceneHtml({ timeline, overrides: healOverrides, fps, frames, width: 640, height: 360, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox), materialGrade: materialGradeCfg, materialMask: materialMaskAsset.single, materialMaskSeq: materialMaskAsset.seq, flowFrames: [], frameExt, hasDepth, customBgSeq: customAsset.seq, midSeq: midAsset.seq, hud: hudConfig, audioData, preflightFrameIndices: pfIndices }));
+        writeFileSync(path.join(siteDir, 'preflight.html'), buildSceneHtml({ timeline, overrides: healOverrides, fps, frames, width: 640, height: 360, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox), materialGrade: materialGradeCfg, materialMask: materialMaskAsset.single, materialMaskSeq: materialMaskAsset.seq, flowFrames: [], frameExt, hasDepth, customBgSeq: customAsset.seq, midSeq: midAsset.seq, hud: hudConfig, audioData, trail: trailConfig, preflightFrameIndices: pfIndices }));
         const pfClock = Date.now();
         const pfReport = await preflightAudit({ siteDir, workDir, timeline, fps, frames, hasMatting: matting === 'auto', fgDir: matting === 'auto' ? path.join(workDir, 'matting', 'fg') : null, python });
         preflightMs += Date.now() - pfClock;
@@ -592,7 +622,7 @@ export async function runPipeline(config) {
       history.push(entry); writeFileSync(path.join(workDir, 'heal-history.json'), JSON.stringify(history, null, 1)); },
     render: (overrides, iteration) => {
       const renderClock = Date.now();
-      writeFileSync(path.join(siteDir, 'index.html'), buildSceneHtml({ timeline, overrides, fps, frames, width: W, height: H, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox), materialGrade: materialGradeCfg, materialMask: materialMaskAsset.single, materialMaskSeq: materialMaskAsset.seq, flowFrames: timelineData.flowFrames?.frames ?? [], frameExt, hasDepth, customBgSeq: customAsset.seq, midSeq: midAsset.seq, hud: hudConfig, audioData }));
+      writeFileSync(path.join(siteDir, 'index.html'), buildSceneHtml({ timeline, overrides, fps, frames, width: W, height: H, duration, hasMatting: matting === 'auto', customBg: customBgRel, midTexture: midRel, rimIntensity: config.rim ?? null, maskConfidence, noLetterbox: Boolean(config.noLetterbox), materialGrade: materialGradeCfg, materialMask: materialMaskAsset.single, materialMaskSeq: materialMaskAsset.seq, flowFrames: timelineData.flowFrames?.frames ?? [], frameExt, hasDepth, customBgSeq: customAsset.seq, midSeq: midAsset.seq, hud: hudConfig, audioData, trail: trailConfig }));
       writeFileSync(path.join(siteDir, 'meta.json'), JSON.stringify({ id: 'openmotion-pro', title: 'OpenMotion Pro' }));
       writeFileSync(path.join(siteDir, 'hyperframes.json'), JSON.stringify({ fps, width: W, height: H }, null, 2));
       const renderDir = path.join(workDir, 'renders'); mkdirSync(renderDir, { recursive: true });
@@ -603,7 +633,7 @@ export async function runPipeline(config) {
       highRenderMs += Date.now() - renderClock; highRenderCalls++;
       return videoOut;
     },
-    audit: (videoOut, iteration) => { const qaClock = Date.now(); const report = qaVideo({ workDir, video: videoOut, timeline, fps, frames, hasMatting: matting === 'auto', width: W, height: H, python, ffmpeg, frameExt, flowFrames: timelineData.flowFrames?.frames ?? [] }); qaMs += Date.now() - qaClock; return report; },
+    audit: (videoOut, iteration) => { const qaClock = Date.now(); const report = qaVideo({ workDir, video: videoOut, timeline, fps, frames, hasMatting: matting === 'auto', width: W, height: H, python, ffmpeg, frameExt, flowFrames: timelineData.flowFrames?.frames ?? [], cadence: config.cadence !== false }); qaMs += Date.now() - qaClock; return report; },
   });
   const finalVideo = result.video;
   mkdirSync(path.dirname(out), { recursive: true });
@@ -618,7 +648,9 @@ export async function runPipeline(config) {
     if (!parsed.cues.length) throw new Error('SFX cues: no cues found in ' + config.sfx);
     const sfxOut = path.join(workDir, 'sfx-mix.wav');
     sfxInfo = { cuesPath: config.sfx, cueCount: parsed.cues.length, out: sfxOut,
-      ...mixSfx({ baseAudio: audioSource, cues: parsed.cues, out: sfxOut, duration: frames / fps, ffmpeg }) };
+      ...mixSfx({ baseAudio: audioSource, cues: parsed.cues, out: sfxOut, duration: frames / fps, ffmpeg,
+        loudnessTarget: parsed.loudnessTarget,
+        stems: Boolean(config.sfxStems), stemDir: path.join(workDir, 'sfx-stems') }) };
     deliveryAudio = sfxOut;
   }
   // Final delivery encode: libx264 CRF 18 / preset medium / yuv420p; audio is muxed in the same FFmpeg pass.
@@ -636,10 +668,20 @@ export async function runPipeline(config) {
   writeFileSync(path.join(workDir, 'heal-history.json'), JSON.stringify(history, null, 1));
   const presetCounts = timeline.reduce((m, e) => ((m[e.preset] = (m[e.preset] ?? 0) + 1), m), {});
   timings.highRenderMs = highRenderMs; timings.highRenderCalls = highRenderCalls; timings.qaMs = qaMs; timings.preflightMs = preflightMs; timings.totalMs = Date.now() - timingStart;
+  const cadenceSummary = result.report?.cadence ? {
+    schema: result.report.cadence.schema ?? null, status: result.report.cadence.status ?? null,
+    frames: result.report.cadence.frames ?? null, pairs: result.report.cadence.pairs ?? null,
+    repeatedPairs: result.report.cadence.repeatedPairs ?? null, repeatShare: result.report.cadence.repeatShare ?? null,
+    stutterPairs: result.report.cadence.stutterPairs ?? null, medianMaePermille: result.report.cadence.medianMaePermille ?? null,
+    jerkPermille: result.report.cadence.jerkPermille ?? null, trimmedJerkPermille: result.report.cadence.trimmedJerkPermille ?? null,
+    warnings: result.report.cadence.warnings ?? [], error: result.report.cadence.error ?? null,
+  } : null;
   const manifest = { schema: PRO_RUN_SCHEMA, createdAt: new Date().toISOString(),
     input: { video, audio: audioSource, audioSource: audioSource ? (config.audio ? 'file' : 'video-track') : 'none' },
-    sfx: sfxInfo ? { cuesPath: sfxInfo.cuesPath, cueCount: sfxInfo.cueCount, mixPath: 'sfx-mix.wav', baseAudio: audioSource || null } : null,
-    config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null, hud: hudConfig?.enabled ? hudConfig : null, depthModel: layers?.depthModel ?? null, noDedupe: Boolean(config.noDedupe), noLetterbox: Boolean(config.noLetterbox), upscale: config.upscale || 'off', maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, losslessFrames: Boolean(config.losslessFrames), outCrf: config.outCrf ?? 18 },
+    sfx: sfxInfo ? { cuesPath: sfxInfo.cuesPath, cueCount: sfxInfo.cueCount, mixPath: 'sfx-mix.wav', baseAudio: audioSource || null,
+      loudnessTarget: sfxInfo.loudnessTarget ?? null,
+      stems: sfxInfo.stems ? { dir: 'sfx-stems', sfx: 'sfx-stems/sfx-only.wav', base: sfxInfo.stems.base ? 'sfx-stems/base-ducked.wav' : null } : null } : null,
+    config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null, hud: hudConfig?.enabled ? hudConfig : null, depthModel: layers?.depthModel ?? null, noDedupe: Boolean(config.noDedupe), noLetterbox: Boolean(config.noLetterbox), upscale: config.upscale || 'off', maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, losslessFrames: Boolean(config.losslessFrames), outCrf: config.outCrf ?? 18, trail: config.trail ?? 0, trailShift: config.trailShift ?? [0, 0], trailGain: config.trailGain ?? 0.65, sfxStems: Boolean(config.sfxStems), cadence: config.cadence !== false },
     timeline: { path: 'audio-timeline.json', trimmedPath: 'audio-timeline-trimmed.json', default: Boolean(timelineData.default), entries: timeline.length, presetCounts,
       flowTransitionFrames: timelineData.flowFrames?.frames?.length ?? 0,
       authored: config.timeline ?? null, velocityTimeline: config.velocityTimeline ?? null },
@@ -647,7 +689,8 @@ export async function runPipeline(config) {
     timings,
     matting: layers ? { manifest: 'matting/layers-manifest.json', backend: layers.backend, alphaMean: layers.alphaMean, boundaryConfidence: layers.boundaryConfidence ?? null, dofEligible: maskConfidence?.clear ?? false, depthModel: layers.depthModel ?? null, depthProvider: layers.depthProvider ?? null } : null,
     qa: { reportPath: 'qa/qa-report.json', finalReportPath: 'qa-report-final.json', summary: result.report?.summary ?? null,
-      presets: Object.fromEntries(Object.entries(result.report?.presets ?? {}).map(([k, v]) => [k, { status: v.status, codes: v.codes }])) },
+      presets: Object.fromEntries(Object.entries(result.report?.presets ?? {}).map(([k, v]) => [k, { status: v.status, codes: v.codes }])),
+      cadence: cadenceSummary },
     heal: { accepted: result.accepted, iterations: result.iterations, overrides: result.overrides, historyPath: 'heal-history.json' },
     preflight: preflight ? { accepted: preflight.accepted ?? false, attempts: preflight.attempts ?? 0, error: preflight.error ?? null, report: preflight.attempts ? 'preflight/qa-report.json' : null } : null,
   velocity: velocityInfo ? { planPath: 'retime/rife-plan.json', curveMode: velocityInfo.curveMode ?? 'hardImpact', motionBlur: velocityInfo.motionBlur ?? 0, shutterBlendedFrames: velocityInfo.shutterBlendedFrames ?? 0, sourceFrames: velocityInfo.sourceFrames, uniqueFrames: velocityInfo.uniqueFrames,
@@ -663,7 +706,7 @@ export async function runPipeline(config) {
 
 async function main() {
   const argv = process.argv.slice(2);
-  if (!argv.length) { console.error('Usage: node openmotion-pro.mjs --video <clip.mp4> [--audio <track.mp3>] [--sfx <cues.json>] --out <result.mp4> [--fps 30] [--width 1280] [--matting auto|none] [--upscale auto|off] [--velocity auto|off] [--motion-blur 0..0.8] [--max-heal 3] [--work-dir dir] [--check-deps] [--dry-run]'); process.exitCode = 1; return; }
+  if (!argv.length) { console.error('Usage: node openmotion-pro.mjs --video <clip.mp4> [--audio <track.mp3>] [--sfx <cues.json>] --out <result.mp4> [--fps 30] [--width 1280] [--matting auto|none] [--upscale auto|off] [--velocity auto|off] [--motion-blur 0..0.8] [--trail 0..0.95] [--trail-shift x,y] [--sfx-stems] [--no-cadence] [--max-heal 3] [--work-dir dir] [--check-deps] [--dry-run]'); process.exitCode = 1; return; }
   const args = parseProArgs(argv);
   if (args.checkDeps) {
     const deps = checkDeps({ python: args.python, rife: args.rife });
@@ -676,6 +719,8 @@ async function main() {
   const res = await runPipeline(config);
   console.log('PRO RUN ' + (res.result.accepted ? 'ACCEPTED' : 'NOT ACCEPTED') + ': ' + res.manifest.qa.summary.pass + '/' + res.manifest.qa.summary.frames + ' QA frames PASS, ' + res.result.iterations + ' iterations -> ' + res.manifest.output);
   console.log('PRO TIMINGS ' + JSON.stringify(res.manifest.timings));
+  const cad = res.manifest.qa?.cadence;
+  if (cad) console.log('PRO CADENCE ' + cad.status + ': ' + cad.repeatedPairs + '/' + cad.pairs + ' repeated pairs (' + ((Number(cad.repeatShare) || 0) * 100).toFixed(1) + '%), jerk ' + cad.jerkPermille + '‰' + (cad.warnings?.length ? ' [' + cad.warnings.map(w => w.code).join(',') + ']' : ''));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {

@@ -3,11 +3,26 @@
  * analyzeFrame(rgba, {width,height,mask}) -> metrics + issues; auditFrames(dir, timeline) -> report.
  * Metrics: Highlight Clipping, Edge Wrap Contrast (needs an alpha mask), Border Integrity,
  * Dynamic Range / Contrast. Thresholds are defaults; pass `thresholds` to override.
- * CLI: node pro-qa.mjs <framesDir> [--out qa-report.json]  (framesDir needs index.json, see README). */
+ * Temporal cadence: analyzeVideoCadence(video) decodes small grayscale frames and
+ * flags repeated/hold frames or hold-then-jump stutter as CADENCE_* warnings
+ * (advisory: intentional animation holds are valid, so status never invalidates
+ * the look QA, but it is recorded in the report and manifest).
+ * CLI: node pro-qa.mjs <framesDir> [--out qa-report.json]  (framesDir needs index.json, see README).
+ *      node pro-qa.mjs --video result.mp4 [--fps 30] [--out qa-cadence.json] */
+import { spawnSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export const PRO_QA_SCHEMA = 'openmotion.qa-report.v1';
+export const CADENCE_SCHEMA = 'openmotion.cadence-report.v1';
+
+export const DEFAULT_CADENCE_THRESHOLDS = {
+  repeatMae: 0.35,       // adjacent-frame MAE (0..255) at/under this = held/duplicated frame
+  minRepeatShare: 0.18,  // >= this share of pairs is repeated
+  minMotionMedian: 0.8,  // ...while the clip actually moves (median pair MAE above this)
+  minStutterShare: 0.08, // alternating hold/jump pattern share
+  minPairs: 4,
+};
 
 export const DEFAULT_THRESHOLDS = {
   clipLuma: 0.93, clipShare: 0.05, impactClipShare: 0.25,
@@ -176,8 +191,86 @@ export async function auditFrames(framesDir, presetTimeline = [], options = {}) 
     summary: { frames: frames.length, pass: frames.filter(f => f.status === 'PASS').length, warn: frames.filter(f => f.status === 'WARN').length } };
 }
 
+/** Temporal cadence from small grey frames: adjacent-frame MAE in permille of full
+ *  range (0..255). Flags holds/duplicates (CADENCE_REPEATED_FRAMES) and the
+ *  hold-then-jump pattern of skipped frames (CADENCE_STUTTER). Advisory only:
+ *  intentional animation holds are legitimate, so this never changes look-QA pass. */
+export function analyzeCadenceGrayFrames(frames, { width = 64, height = 36, thresholds = {} } = {}) {
+  const th = { ...DEFAULT_CADENCE_THRESHOLDS, ...(thresholds ?? {}) };
+  const size = width * height, list = [];
+  for (let i = 0; i + 1 < frames.length; i++) {
+    const a = frames[i], b = frames[i + 1];
+    let sum = 0;
+    for (let j = 0; j < size; j++) sum += Math.abs(a[j] - b[j]);
+    list.push((sum / size / 255) * 1000);
+  }
+  const pairs = list.length, r3 = v => Number(v.toFixed(3));
+  const sorted = [...list].sort((x, y) => x - y);
+  const median = pairs ? quantile(sorted, 0.5) : 0;
+  const mean = pairs ? list.reduce((s, v) => s + v, 0) / pairs : 0;
+  const max = pairs ? sorted[pairs - 1] : 0;
+  const p95 = pairs ? quantile(sorted, 0.95) : 0;
+  let jerkSum = 0;
+  for (let i = 1; i < pairs; i++) jerkSum += Math.abs(list[i] - list[i - 1]);
+  const jerk = pairs > 1 ? jerkSum / (pairs - 1) : 0;
+  // Spike-robust jerk: ignore diffs touching a cut-sized jump (> max(10, 4x median)).
+  const spikeAt = Math.max(10, median * 4);
+  let trimmedSum = 0, trimmedN = 0;
+  for (let i = 1; i < pairs; i++) {
+    if (list[i] > spikeAt || list[i - 1] > spikeAt) continue;
+    trimmedSum += Math.abs(list[i] - list[i - 1]); trimmedN++;
+  }
+  const trimmedJerk = trimmedN ? trimmedSum / trimmedN : 0;
+  const repeatedPairs = list.filter(v => v <= th.repeatMae).length;
+  const repeatShare = pairs ? repeatedPairs / pairs : 0;
+  const jump = Math.max(2, median * 3);
+  let stutterPairs = 0;
+  for (let i = 0; i + 1 < pairs; i++) {
+    const x = list[i], y = list[i + 1];
+    if ((x <= th.repeatMae && y >= jump) || (y <= th.repeatMae && x >= jump)) stutterPairs++;
+  }
+  const stutterShare = pairs ? stutterPairs / pairs : 0;
+  const warnings = [];
+  if (pairs >= th.minPairs && median >= th.minMotionMedian) {
+    if (repeatShare >= th.minRepeatShare) warnings.push({
+      code: 'CADENCE_REPEATED_FRAMES', repeatedPairs, pairs, repeatShare: r3(repeatShare),
+      message: `${repeatedPairs}/${pairs} adjacent pairs are near-identical (${(repeatShare * 100).toFixed(1)}% holds/duplicates); median motion ${r3(median)}‰.`,
+    });
+    if (stutterShare >= th.minStutterShare) warnings.push({
+      code: 'CADENCE_STUTTER', stutterPairs, pairs, stutterShare: r3(stutterShare),
+      message: `${stutterPairs}/${pairs} pairs alternate hold and jump (${(stutterShare * 100).toFixed(1)}%): duplicated+skipped frames possible (check frame rounding / source cadence).`,
+    });
+  }
+  return { frames: frames.length, pairs, repeatedPairs, repeatShare: r3(repeatShare), stutterPairs, stutterShare: r3(stutterShare),
+    medianMaePermille: r3(median), meanMaePermille: r3(mean), p95MaePermille: r3(p95), maxMaePermille: r3(max),
+    jerkPermille: r3(jerk), trimmedJerkPermille: r3(trimmedJerk),
+    status: warnings.length ? 'WARN' : 'PASS', warnings, thresholds: th };
+}
+
+/** Decode the rendered video at target fps into 64x36 grey frames and audit temporal cadence. */
+export function analyzeVideoCadence(video, { ffmpeg = process.env.HYPERFRAMES_FFMPEG_PATH || 'ffmpeg', fps = 30, width = 64, height = 36, thresholds = {} } = {}) {
+  const r = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', video, '-vf', `fps=${fps},scale=${width}:${height},format=gray`, '-f', 'rawvideo', '-'],
+    { encoding: 'buffer', maxBuffer: 512 * 1024 * 1024, windowsHide: true });
+  if (r.status !== 0) throw new Error('cadence decode failed: ' + String(r.stderr || '').slice(0, 200));
+  const size = width * height, frames = [];
+  for (let i = 0; i + size <= (r.stdout?.length ?? 0); i += size) frames.push(r.stdout.subarray(i, i + size));
+  const report = analyzeCadenceGrayFrames(frames, { width, height, thresholds });
+  return { schema: CADENCE_SCHEMA, video: path.resolve(video), fps, width, height, ...report };
+}
+
 async function main() {
   const args = process.argv.slice(2);
+  const value = n => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
+  const video = value('--video');
+  if (video) {
+    const out = value('--out') || 'qa-cadence.json';
+    const report = analyzeVideoCadence(path.resolve(video), { fps: Number(value('--fps') || 30),
+      ffmpeg: value('--ffmpeg') || process.env.HYPERFRAMES_FFMPEG_PATH || 'ffmpeg' });
+    await writeFile(out, JSON.stringify(report, null, 1));
+    console.log(`CADENCE ${report.status}: ${report.repeatedPairs}/${report.pairs} repeated pairs (${(report.repeatShare * 100).toFixed(1)}%), jerk ${report.jerkPermille}‰ -> ${out}`);
+    for (const w of report.warnings) console.log(`${w.code}: ${w.message}`);
+    return;
+  }
   const dir = args.find(a => !a.startsWith('--')) ?? process.argv[2];
   if (!dir) { console.error('Usage: node pro-qa.mjs <framesDir> [--out qa-report.json]'); process.exitCode = 1; return; }
   const outIndex = args.indexOf('--out');
@@ -209,4 +302,3 @@ export function selectPreflightTimes(timeline = [], duration = 0, { max = 12 } =
   while (picked.length > max) picked.pop();
   return picked.sort((a, b) => a - b);
 }
-

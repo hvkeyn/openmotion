@@ -5,12 +5,12 @@
 | `openmotion_pro_analyze_media` | videos[] + optional audio → scene cuts/motion score/audio timeline/recommended montage plan |
 | `openmotion_pro_build_prototype` | render every clip of a montage plan → concat → prototype.mp4 (cached segments) |
 | `openmotion_pro_patch_segment` | patch a time range in the plan → re-render only changed clips → spliced video + elapsedMs |
-| `openmotion_pro_render_clip` | render one clip directly through openmotion-pro (flags: video, out, audio, sfx, start, duration, width, style, preset, matting, velocity, motionBlur, upscale, customBg, midTexture, rim, hud, timeline, velocityTimeline, preflight, maxHeal, smoothCadence) |
-| `openmotion_pro_plan_amv_sfx` | plan a cue sheet from cuts + audio timeline (beat cuts -> impact+whoosh, risers, bells, swishes); optional visual accent timeline; writes cue JSON |
+| `openmotion_pro_render_clip` | render one clip directly through openmotion-pro (flags: video, out, audio, sfx, sfxStems, start, duration, width, style, preset, matting, velocity, motionBlur, trail, trailShift, trailGain, cadence, upscale, customBg, midTexture, rim, hud, timeline, velocityTimeline, preflight, maxHeal, smoothCadence) |
+| `openmotion_pro_plan_amv_sfx` | plan a cue sheet from cuts + audio timeline (beat cuts -> impact+whoosh, risers, bells, swishes); `video` auto-detects cuts; optional visual accent timeline (`flashImpact`/`invertImpact`); masters to -14 LUFS; writes cue JSON |
 | `openmotion_pro_matte` | run pro-matting (learned alpha/clean plate/depth) on a clip; returns manifest summary |
 | `openmotion_pro_upscale` | Real-ESRGAN realesr-animevideov3 x2 + Lanczos into outDir |
 | `openmotion_pro_probe_media` | ffprobe summary: duration, width, height, fps, bitrate, codec, size |
-| `openmotion_pro_inspect_run` | read a work dir's manifest + QA final report + heal/preflight state |
+| `openmotion_pro_inspect_run` | read a work dir's manifest + QA final report (incl. `qaCadence` temporal cadence) + SFX/stems + heal/preflight state |
 | `openmotion_pro_list_presets` | all presets/styles with title, description, duration |
 | `openmotion_pro_help` | list/read/search topics; `action:"add_note"` saves an expandable Markdown help note |
 

@@ -1,6 +1,6 @@
 # AMV rhythms + SFX sound design
 
-Everything below is local, deterministic and works offline. AMV = beat-cut rhythm, keyframed slow-motion and layered SFX; no external service is required.
+Everything below is local, deterministic and works offline. AMV = beat-cut rhythm, keyframed slow-motion, impact accents and layered SFX; no external service is required.
 
 ## 1. Twixtor-style retiming (`rife-velocity.mjs`, `openmotion-pro`)
 
@@ -12,13 +12,13 @@ Everything below is local, deterministic and works offline. AMV = beat-cut rhyth
   Speeds are normalised by default so the clip consumes exactly its own source range (`normalizeSpeed:false` keeps literal speeds). The plan records `curveMode:"keyframes"`, `speedScale`, keyframes and windows.
 - `hardImpact` peaks still drive automatic 2.2x whip -> 0.3x slow-mo ramps when no keyframes are given.
 - Slow-mo (speed < 0.9) relaxes the large-motion bypass 1.8x (.042 -> .0756) so fast action keeps interpolating; real cuts still bypass.
-- New: `--motion-blur 0..0.8` blends each retimed frame toward the previous output frame (camera-shutter smear). It is recorded in the RIFE plan/manifest. Use 0.15-0.3 for dreamy AMV slow-mo; 0 keeps crisp frames.
-- Fractional RIFE pool frames are alpha-blended (`writePoolSample`), not copied. Scenes must select frames with `Math.round(t*FPS)` — HyperFrames passes ms-rounded times and `floor` repeats every third frame at 30 fps.
+- `--motion-blur 0..0.8` blends each retimed frame toward the previous output frame (camera-shutter smear). It is recorded in the RIFE plan/manifest. Use 0.15-0.3 for dreamy AMV slow-mo; 0 keeps crisp frames.
+- Fractional RIFE pool frames are alpha-blended (`writePoolSample`), not copied. Scenes select frames with `Math.round(t*FPS)` — HyperFrames passes ms-rounded times and `floor` repeats every third frame at 30 fps.
 - Cache: changing keyframes, `motionBlur`, `maxFlowMae` or `smoothCadence` changes the RIFE signature and rebuilds `retime/`.
 
 ## 2. SFX cue layer (`pro-sfx.mjs`, `openmotion-pro --sfx`)
 
-Cue JSON (paths relative to the cue file, or `@key` from the bundled bank):
+Cue JSON (paths relative to the cue file, or `@key` from the bundled CC0 bank):
 
 ```json
 {
@@ -27,7 +27,7 @@ Cue JSON (paths relative to the cue file, or `@key` from the bundled bank):
   "loudnessTarget": -14,
   "cues": [
     { "t": 0.5, "file": "@whoosh-heavy", "gainDb": -8, "fadeOutMs": 120 },
-    { "t": 0.733, "file": "@impact", "gainDb": -6, "duckDb": -4, "duration": 0.2 },
+    { "t": 0.733, "file": "@impact", "gainDb": -6, "duckDb": -4, "duration": 0.2, "duckAttackMs": 20, "duckReleaseMs": 90 },
     { "t": 0.78, "file": "@bell", "gainDb": -11, "pan": 0.2, "pitch": 2 }
   ]
 }
@@ -36,22 +36,27 @@ Cue JSON (paths relative to the cue file, or `@key` from the bundled bank):
 | field | meaning |
 |---|---|
 | `t` | cue time in seconds on the output timeline (clamped by validator) |
-| `file` | local audio file or `@whoosh-heavy`, `@whoosh-fast`, `@swish`, `@cymbal-rise`, `@glass`, `@bell`, `@glitch`, `@impact` (bundled CC0 bank, see `sfx/CREDITS.md`) |
+| `file` | local audio file or `@key` from the bank (below) |
 | `gainDb` | -60..+24 |
 | `pan` | -1..1 |
 | `trimStart`, `duration` | trim source (seconds); `duration` also sets the duck window |
 | `fadeInMs`, `fadeOutMs` | 0..10000 ms fades (fade-out works without knowing the source length) |
 | `pitch` | semitones -24..+24 (resampling-ratio pitch; duration changes with pitch) |
 | `duckDb` | negative dB: attenuate the *base* track while `duration` (or 0.25 s) plays |
+| `duckAttackMs`, `duckReleaseMs` | smooth ducking envelope (0.5..2000 / 0.5..5000 ms; defaults 20 / 90) |
 
-- `openmotion-pro --sfx cues.json` keeps the original audio for analysis/RIFE, mixes SFX over it (or over silence), muxes the result and records `manifest.sfx`.
-- Standalone: `node pro-sfx.mjs --cues cues.json [--base base.wav] --out mix.wav [--duration s] [--loudness -14]`.
-- A loudness target runs `loudnorm=I=<target>:TP=-1.5:LRA=11` after the limiter; keep it optional (-31..-8 LUFS).
-- The cue file's `loudnessTarget` is used automatically when `--loudness` is omitted.
+**Bundled CC0 bank (15 sounds):** `@whoosh-heavy`, `@whoosh-fast`, `@whoosh-soft`, `@swish`, `@cymbal-rise`, `@glass`, `@bell`, `@glitch`, `@impact`, `@punch`, `@thud`, `@snap`, `@blade`, `@shutter`, `@drop`.
+`sfx/manifest.json` stores category, duration (s), `bpmRange` (best-fitting music tempo), energy (1-5), tags and description per key; `listSfxLibrary()` and `findSfxLibrary({category, bpm, maxDuration, tag, query})` in `pro-sfx.mjs` expose it. `sfx/CREDITS.md` keeps provenance.
 
-## 3. Automatic AMV cue sheet (`pro-amv.mjs` / `openmotion_pro_plan_amv_sfx`)
+- `openmotion-pro --sfx cues.json` keeps the original audio for analysis/RIFE, mixes SFX over it (or over silence), muxes the result and records `manifest.sfx`. The cue file's `loudnessTarget` is applied; the auto planner writes `-14` by default.
+- Standalone: `node pro-sfx.mjs --cues cues.json [--base base.wav] --out mix.wav [--duration s] [--loudness -14] [--stem-dir dir]`.
+- A loudness target runs `loudnorm=I=<target>:TP=-1.5:LRA=11` after the limiter; keep it optional (-31..-8 LUFS). No target = no loudnorm.
+- **Ducking envelope:** each cue with `duckDb` chains a `volume='...':eval=frame` filter on the base: attack ramp -> hold until the cue window ends -> release ramp. Only the base is ducked; SFX keep their gain.
+- **Stems:** `--sfx-stems` (Pro) or `--stem-dir dir` (CLI) writes `sfx-stems/sfx-only.wav` (cues only, no loudnorm) and `sfx-stems/base-ducked.wav` (base with the ducking envelope, no loudnorm) beside the loudness-normalised mix. `manifest.sfx.stems` records both paths.
 
-`buildAmvSfxCues({duration, cuts, audioTimeline, intensity})` is a deterministic heuristic:
+## 3. Automatic AMV cue sheet + cut detection (`pro-amv.mjs` / `openmotion_pro_plan_amv_sfx`)
+
+`buildAmvSfxCues({duration, cuts, audioTimeline, intensity, loudnessTarget})` is a deterministic heuristic:
 - cut on a strong low onset or beat -> `@impact` + `@whoosh-heavy` 50 ms early;
 - plain cut -> `@whoosh-fast` 60 ms early;
 - strong low onsets off cuts -> `@impact` (spaced by intensity);
@@ -59,25 +64,41 @@ Cue JSON (paths relative to the cue file, or `@key` from the bundled bank):
 - strong high onsets -> `@bell` (at most one per ~1.2 s);
 - every 4th beat (clips >= 1.2 s) -> subtle `@swish`.
 
-```powershell
-node skills/openmotion-recreate/assets/effects/pro/pro-amv.mjs cues `
-  --audio-timeline audio-timeline.json --cuts "0.533,0.733" --duration 1 --intensity 0.7 `
-  --out sfx-cues.json
-```
-
-`plan` writes both `timeline.json` (base preset + `flashImpact` accents after cuts, non-overlapping) and `sfx-cues.json`:
+Cuts can come from analysis or be auto-detected with FFmpeg scene detection:
 
 ```powershell
-node .../pro-amv.mjs plan --audio-timeline audio-timeline.json --cuts "0.6,1.5" --out-dir amv-plan
+# auto-detect cuts from the clip (threshold 0.28 default), merge with explicit --cuts if given
+node .../pro-amv.mjs cues --video clip.mp4 --audio-timeline audio-timeline.json `
+  --intensity 0.7 --out sfx-cues.json
 ```
 
-MCP: `openmotion_pro_plan_amv_sfx({duration, cuts:[...], audioTimeline, intensity, includeTimeline, out})`.
-Intensity 0..1 scales gains and spacing; the planner is a starting point — review and tweak the returned JSON.
+`--video` runs `detectAmvCuts({video, threshold})` (FFmpeg `select=gt(scene,threshold)`), merges the detected times with `--cuts`, and uses the video duration when no audio timeline exists. `plan` additionally writes `timeline.json` (base preset + accents after cuts), `sfx-cues.json` and, when detecting, `cuts.json`; `--scene-threshold`, `--base-preset`, `--accent-preset` and `--accent-window` tune it.
 
-## 4. Recommended workflow
+MCP: `openmotion_pro_plan_amv_sfx({duration, cuts:[...], video, sceneThreshold, audioTimeline, intensity, includeTimeline, basePreset, accentPreset, accentWindow, loudnessTarget, out})`. Passing `video` enables the same auto-detection (FFmpeg/ffprobe from `HYPERFRAMES_FFMPEG_PATH` / `HYPERFRAMES_FFPROBE_PATH`); the result includes `detectedCuts` and merged `cuts`. Intensity 0..1 scales gains and spacing; the planner is a starting point — review and tweak the returned JSON.
 
-1. `openmotion_pro_analyze_media` (or `pro-audio.mjs`) -> audio timeline; take cuts from scene analysis or the edit.
-2. `openmotion_pro_plan_amv_sfx` -> `sfx-cues.json` (+ optional accent timeline).
+## 4. Visual AMV accents: flash and negative impact frames
+
+- `suggestAmvAccents()` returns a continuous non-overlapping `--timeline`: base preset (`smoothFlow`) in <=0.9 s chunks plus an accent after each cut. `accentPreset` is `flashImpact` by default; `invertImpact` gives a single-frame negative flash that decays over ~2 frames (segment starts exactly on the cut, `invert ≈ 0.95` on the cut frame).
+- `invertImpact` lives in `pro-presets.mjs` and is driven by the compositor's final blit (`invert` uniform, 0..1). Overrides `invertMul` / `invertAdd` tune it per preset. The RIFE keyframes, accent and SFX are independent: the negative frame is a look choice, not a speed change.
+- QA intentionally skips frames whose active preset is `invertImpact` (the surrounding look is still graded); `qa-report.effectExempt` lists the skipped times.
+- **Echo/trail pass:** `--trail 0..0.95` screen-blends the previous composed frame into the current one (ping-pong GPU targets in `ProCompositor`, `uTrail`/`uTrailAmount`). `--trail-shift "x,y"` offsets the echo in uv units (-0.2..0.2) for a directional smear; `--trail-gain 0..1` (default 0.65) scales the echo brightness to avoid washing out highlights. History resets on any time jump / re-render of the same frame, so preflight and seeking are deterministic. The history stores the normal-colour frame: an `invertImpact` frame displays inverted but does not leave a negative-coloured echo behind it.
+- MCP render_clip accepts `trail`, `trailShift`, `trailGain`, `invert` comes automatically from the chosen preset in `timeline`.
+
+## 5. Temporal cadence QA (`pro-qa.mjs`, `analyzeVideoCadence`)
+
+Every Pro render (unless `--no-cadence` / `cadence:false`) decodes the final video at the target fps into 64x36 grey frames and audits adjacent-frame MAE in permille of full range:
+
+- report: `qa-report-final.json -> cadence` (`schema:"openmotion.cadence-report.v1"`), summary in `manifest.qa.cadence`: `status` PASS/WARN, `frames`, `pairs`, `repeatedPairs`, `repeatShare`, `stutterPairs`, `medianMaePermille`, `meanMaePermille`, `p95MaePermille`, `maxMaePermille`, `jerkPermille`, `trimmedJerkPermille` (cut spikes excluded), `warnings` and `thresholds`.
+- warnings: `CADENCE_REPEATED_FRAMES` (>=18% of adjacent pairs near-identical while the clip moves; e.g. every-third-frame duplicates) and `CADENCE_STUTTER` (alternating hold/jump pairs — duplicated+skipped frames). A static clip and intentional holds are not flagged; temporal warnings are advisory and do not change look-QA acceptance.
+- console: `PRO CADENCE PASS|WARN: x/y repeated pairs (n%), jerk n‰ [codes]`.
+- standalone: `node pro-qa.mjs --video result.mp4 [--fps 30] [--out qa-cadence.json]`.
+- MCP: `openmotion_pro_inspect_run` returns `qaCadence` (and `sfx`) in addition to the look QA summary.
+
+## 6. Recommended workflow
+
+1. `openmotion_pro_analyze_media` (or `pro-audio.mjs`) -> audio timeline; or let the planner detect cuts from `video`.
+2. `openmotion_pro_plan_amv_sfx` (optional `video`/`audioTimeline`) -> `sfx-cues.json` (+ optional accent timeline; try `accentPreset:"invertImpact"`).
 3. For slow-motion shots supply `speedKeyframes` in the velocity timeline and pick `--motion-blur` (try 0.2).
-4. `openmotion_pro_render_clip({video, audio, timeline, velocityTimeline, sfx:<object|path>, velocity:"auto", motionBlur:0.2, ...})`.
-5. Inspect `manifest.sfx`, `manifest.velocity.motionBlur`, and check cadence by comparing consecutive-frame MAE before/after (the built-in QA checks look, contrast and bloom, not temporal judder).
+4. Add an echo pass only where it helps: `--trail 0.2 --trail-gain 0.65`, optional directional `--trail-shift`. Try stems (`--sfx-stems`) when you plan a remix.
+5. `openmotion_pro_render_clip({video, audio, timeline, velocityTimeline, sfx, velocity:"auto", motionBlur:0.2, trail:0.2, sfxStems:true, ...})`.
+6. Inspect `manifest.sfx` (cues, loudnessTarget, stems), `manifest.velocity.motionBlur`, `manifest.qa.cadence`, and the `PRO CADENCE` line. The cadence audit catches duplicated/hold frames without a manual MAE script.

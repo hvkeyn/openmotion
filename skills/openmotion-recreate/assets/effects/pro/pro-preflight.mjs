@@ -41,7 +41,8 @@ export async function preflightAudit(options) {
   const chrome = options.chromePath || findPreflightChrome();
   if (!chrome) throw new Error('preflight unavailable: Chrome/Edge not found');
   const duration = frames / fps;
-  const times = selectPreflightTimes(timeline, duration, { max: maxFrames });
+  const times = selectPreflightTimes(timeline, duration, { max: maxFrames })
+    .filter(t => resolveTimelineAt(timeline, t)?.preset !== 'invertImpact');
   const outDir = path.join(workDir, 'preflight');
   rmSync(outDir, { recursive: true, force: true }); mkdirSync(outDir, { recursive: true });
   const server = await serveDir(siteDir); const port = server.address().port;

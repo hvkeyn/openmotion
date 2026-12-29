@@ -15,6 +15,8 @@ test('AMV auto SFX cue sheet follows cuts, low onsets, sections and high onsets'
   assert.equal(a.schema, 'openmotion.sfx-cues.v1');
   assert.equal(a.generator, 'pro-amv/1');
   assert.equal(a.duration, 4);
+  assert.equal(a.loudnessTarget, -14, 'auto cue sheets master to -14 LUFS by default');
+  assert.equal(buildAmvSfxCues({ duration: 1, loudnessTarget: null }).loudnessTarget, undefined, 'loudness target can be disabled');
   assert.ok(a.cues.every(c => c.t >= 0 && c.t < 4 && c.file.startsWith('@') && Number.isFinite(c.gainDb)), 'cues stay in range and use the bundled bank');
   const at = (file, t, tol = 0.011) => a.cues.find(c => c.file === file && Math.abs(c.t - t) <= tol);
   assert.ok(at('@impact', 0.6), 'cut on beat/low gets a metal impact');
@@ -63,4 +65,10 @@ test('AMV planner rejects invalid duration and tolerates missing audio timeline'
   assert.throws(() => suggestAmvAccents({ duration: -1 }), /duration/);
   const s = buildAmvSfxCues({ duration: 1, cuts: [0.5] });
   assert.ok(s.cues.some(c => c.file === '@whoosh-fast' && c.t === 0.44), 'plain cut still gets a fast whoosh without audio');
+});
+
+test('AMV accent timeline supports the invertImpact impact-frame preset', () => {
+  const s = suggestAmvAccents({ duration: 1, cuts: [0.5], accentPreset: 'invertImpact', accentWindow: 0.12 });
+  assert.ok(s.timeline.some(e => e.preset === 'invertImpact'));
+  assert.equal(s.accentPreset, 'invertImpact');
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { readSfxCues, buildSfxFfmpegArgs, resolveSfxFile, listSfxLibrary, SFX_CUE_SCHEMA, SFX_LIBRARY } from '../../skills/openmotion-recreate/assets/effects/pro/pro-sfx.mjs';
+import { readSfxCues, buildSfxFfmpegArgs, resolveSfxFile, listSfxLibrary, findSfxLibrary, SFX_CUE_SCHEMA, SFX_LIBRARY } from '../../skills/openmotion-recreate/assets/effects/pro/pro-sfx.mjs';
 
 test('sfx cues: resolves files relative to cue json, clamps gain/pan and reports bad rows', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'om-sfx-'));
@@ -82,9 +82,18 @@ test('sfx ffmpeg graph: delays, trims, pan, gain and un-normalised sum over base
 
 test('bundled SFX library resolves @keys and lists CC0 entries', () => {
   const lib = listSfxLibrary();
-  assert.ok(lib.length >= 8, 'bundled bank has at least 8 entries');
+  assert.ok(lib.length >= 15, 'bundled bank has at least 15 entries');
   assert.ok(lib.every(x => x.available), 'all bundled SFX files exist: ' + lib.filter(x => !x.available).map(x => x.key).join(','));
+  assert.ok(lib.every(x => x.category && x.category !== 'misc' && Number(x.duration) > 0 && Array.isArray(x.bpmRange)), 'every entry has manifest metadata');
+  assert.ok(lib.every(x => Array.isArray(x.tags) && x.tags.length > 0 && Number(x.energy) >= 1), 'every entry has tags and energy');
   assert.ok(Object.keys(SFX_LIBRARY).includes('@whoosh-fast'));
+  assert.ok(findSfxLibrary({ category: 'impact' }).some(x => x.key === '@impact'));
+  assert.ok(findSfxLibrary({ category: 'impact' }).some(x => x.key === '@thud'));
+  assert.ok(findSfxLibrary({ bpm: 130 }).every(x => x.bpmRange[0] <= 130 && x.bpmRange[1] >= 130));
+  assert.ok(findSfxLibrary({ maxDuration: 0.2 }).every(x => Number(x.duration) <= 0.2));
+  assert.ok(findSfxLibrary({ tag: 'riser' }).length >= 1);
+  assert.ok(findSfxLibrary({ query: 'metal' }).some(x => x.key === '@impact'));
+  assert.ok(!findSfxLibrary({ category: 'shimmer' }).some(x => x.key === '@impact'));
   const fast = resolveSfxFile('@whoosh-fast', process.cwd());
   assert.ok(fast && fast.endsWith('whoosh-fast.wav'));
   assert.equal(resolveSfxFile('@nope', process.cwd()), null);
@@ -93,16 +102,20 @@ test('bundled SFX library resolves @keys and lists CC0 entries', () => {
 
 test('sfx cue controls: fades, pitch, duckDb and loudnorm are reflected in the graph', () => {
   const cues = [
-    { t: 0.5, file: '@bell', gainDb: -6, fadeInMs: 20, fadeOutMs: 120, pitch: -12, duckDb: -6, clipDuration: 0.4 },
+    { t: 0.5, file: '@bell', gainDb: -6, fadeInMs: 20, fadeOutMs: 120, pitch: -12, duckDb: -6, clipDuration: 0.4, duckAttackMs: 50, duckReleaseMs: 200 },
     { t: 0.9, file: '@impact', gainDb: -2, trimStart: 0, clipDuration: null, pitch: 0, duckDb: 0 },
   ];
   const args = buildSfxFfmpegArgs({ baseAudio: 'base.wav', cues, out: 'mix.wav', duration: 1.5, loudnessTarget: -14 });
   const fc = args[args.indexOf('-filter_complex') + 1];
-  assert.ok(fc.includes("volume=enable='between(t,0.500,0.900)':volume=0.5012"), 'base ducking window uses cue duration/duckDb: ' + fc);
+  assert.ok(fc.includes("volume='1+(-0.49881)*min(clip((t-0.500)/0.050,0,1),clip(("), 'smooth ducking envelope with custom attack: ' + fc);
+  assert.ok(fc.includes("/0.200,0,1))':eval=frame"), 'release ramp uses duckReleaseMs');
+  assert.ok(fc.includes('atrim=0:1.5,asetpts=PTS-STARTPTS,volume='), 'ducking is applied to the base chain only');
   assert.ok(fc.includes('afade=t=in:st=0:d=0.020'));
   assert.ok(fc.includes('areverse,afade=t=in:st=0:d=0.120,areverse'), 'fade-out applied without knowing source duration');
   assert.ok(fc.includes('asetrate=24000,aresample=48000'), '-12 semitones halves pitch/rate');
   assert.ok(fc.includes('loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000'));
+  const noLoud = buildSfxFfmpegArgs({ baseAudio: 'base.wav', cues, out: 'mix.wav', duration: 1.5 });
+  assert.ok(!noLoud[noLoud.indexOf('-filter_complex') + 1].includes('loudnorm'), 'a null loudness target must not become loudnorm I=0');
 });
 
 test('readSfxCues resolves @keys from a cue file and clamps new controls', () => {
@@ -127,6 +140,40 @@ test('readSfxCues resolves @keys from a cue file and clamps new controls', () =>
     assert.equal(c.fadeInMs, 10000, 'fade clamp');
     assert.equal(c.fadeOutMs, 0);
     assert.equal(c.duckDb, -48);
+    assert.equal(c.duckAttackMs, 20, 'default duck attack');
+    assert.equal(c.duckReleaseMs, 90, 'default duck release');
     assert.equal(c.clipDuration, null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('sfx stems: cue-only and base-ducked stems stay separate and un-normalised', () => {
+  const cues = [{ t: 0.2, file: '@impact', gainDb: -3, duckDb: -6, clipDuration: 0.2 }];
+  const sfx = buildSfxFfmpegArgs({ baseAudio: 'base.wav', cues, out: 'sfx.wav', duration: 1, parts: 'sfx' });
+  assert.ok(!sfx.includes('base.wav'), 'sfx stem does not read the base track');
+  const sfxGraph = sfx[sfx.indexOf('-filter_complex') + 1];
+  assert.ok(!sfxGraph.includes('loudnorm'), 'sfx stem skips loudnorm');
+  assert.ok(!sfxGraph.includes('[base]'), 'sfx stem has no base chain');
+  assert.ok(sfxGraph.includes('[s0]') && sfxGraph.includes('[stem]'));
+  assert.ok(sfxGraph.includes('amix=inputs=1:normalize=0'));
+  const base = buildSfxFfmpegArgs({ baseAudio: 'base.wav', cues, out: 'base.wav', duration: 1, parts: 'base' });
+  const baseGraph = base[base.indexOf('-filter_complex') + 1];
+  assert.equal(base.filter(a => a === '-i').length, 1, 'base stem reads only the base track');
+  assert.ok(baseGraph.includes('[base]') && !baseGraph.includes('[stem]'));
+  assert.ok(baseGraph.includes('eval=frame') && baseGraph.includes('atrim=0:1'));
+  assert.ok(!baseGraph.includes('loudnorm') && !baseGraph.includes('adelay'));
+  assert.equal(base[base.indexOf('-map') + 1], '[base]');
+  assert.throws(() => buildSfxFfmpegArgs({ baseAudio: null, cues, out: 'x', duration: 1, parts: 'base' }), /baseAudio is required/);
+  assert.throws(() => buildSfxFfmpegArgs({ baseAudio: 'b.wav', cues: [], out: 'x', duration: 1, parts: 'sfx' }), /at least one cue/);
+});
+
+test('readSfxCues clamps duck attack/release controls', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'om-sfx-duck-'));
+  try {
+    writeFileSync(path.join(dir, 'cues.json'), JSON.stringify({ duration: 1, cues: [
+      { t: 0.2, file: '@bell', duckDb: -6, duckAttackMs: 99999, duckReleaseMs: 0 },
+    ] }));
+    const parsed = readSfxCues(path.join(dir, 'cues.json'));
+    assert.equal(parsed.cues[0].duckAttackMs, 2000);
+    assert.equal(parsed.cues[0].duckReleaseMs, 0.5);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -42,6 +42,8 @@ export function applyPresetOverrides(options, o = {}) {
   if (o.saturationMul !== undefined) out.saturation = (out.saturation ?? 1.05) * o.saturationMul;
   if (o.vignetteMul !== undefined) out.vignette = (out.vignette ?? 0.25) * o.vignetteMul;
   if (o.exposureMul !== undefined) out.exposure = (out.exposure ?? 1) * o.exposureMul;
+  if (o.invertMul !== undefined) out.invert = clamp01((out.invert ?? 0) * Number(o.invertMul) || 0);
+  if (o.invertAdd !== undefined) out.invert = clamp01((out.invert ?? 0) + (Number(o.invertAdd) || 0));
   // A finished master sometimes needs the animated look without any synthetic
   // film grain: grainAdd/grainMul let a timeline switch it off per preset
   // instead of baking noise into clean line art or causing bloom speckle.
@@ -234,6 +236,22 @@ export const PRO_PRESETS = {
     duration: 2.0,
     evaluate(p, _ctx = {}, overrides = {}) {
       return applyPresetOverrides({ ...gradeBase, ...wrapBase, zoom: 1 + 0.04 * Math.sin(Math.PI * p), rotate: 0, shakeX: 0, shakeY: 0, chroma: 0.003, distort: 0, bloomThreshold: 0.62, bloomKnee: 0.2, bloomRadius: 1, bloomIntensity: 0.35, contrast: 0.3, saturation: 1.05, vignette: 0.2, grain: 0.008, wrapIntensity: 0.5, wrapSize: 0.02, wrapTint: [1, 0.9, 0.75], wrapMode: 'screen', exposure: 1 + 2.4 * Math.exp(-p * 9), halation: 0.7, bloomIntensity: 0.2 }, overrides);
+    },
+  },
+  invertImpact: {
+    id: 'invertImpact', title: 'Invert Impact',
+    description: 'Negative impact frame: colour inversion decays over ~2 frames at the cut, then a clean grade.',
+    duration: 2.0,
+    evaluate(p, { intensity = 1 } = {}, overrides = {}) {
+      const flash = Math.exp(-p * 12);
+      return applyPresetOverrides({
+        ...gradeBase, ...wrapBase, zoom: 1 + 0.025 * flash, rotate: 0, shakeX: 0, shakeY: 0,
+        chroma: 0.003 + 0.008 * flash, distort: 0, bloomThreshold: 0.62, bloomKnee: 0.2, bloomRadius: 1,
+        bloomIntensity: 0.22 + 0.18 * flash, contrast: 0.3, saturation: 1.06, vignette: 0.2, grain: 0.006,
+        wrapIntensity: 0.5, wrapSize: 0.02, wrapTint: [1, 0.92, 0.8], wrapMode: 'screen',
+        exposure: 1 + 0.2 * flash,
+        invert: clamp01(0.95 * flash * (0.6 + 0.4 * clamp01(intensity))),
+      }, overrides);
     },
   },
   digitalGlitch: {

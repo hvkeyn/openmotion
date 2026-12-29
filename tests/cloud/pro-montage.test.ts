@@ -69,6 +69,16 @@ test('MCP tool catalogue exposes the three pro tools and patch tool edits a plan
   const names = PRO_MCP_TOOLS.map((t: any) => t.name);
   for (const n of ['openmotion_pro_analyze_media', 'openmotion_pro_build_prototype', 'openmotion_pro_patch_segment', 'openmotion_pro_help', 'openmotion_pro_list_presets', 'openmotion_pro_probe_media', 'openmotion_pro_matte', 'openmotion_pro_upscale', 'openmotion_pro_inspect_run', 'openmotion_pro_render_clip', 'openmotion_pro_plan_amv_sfx']) assert.ok(names.includes(n), 'missing tool ' + n);
   for (const tool of PRO_MCP_TOOLS) assert.equal(tool.inputSchema.type, 'object');
+  const renderTool: any = PRO_MCP_TOOLS.find((t: any) => t.name === 'openmotion_pro_render_clip');
+  for (const key of ['trail', 'trailShift', 'sfxStems', 'cadence']) assert.ok(renderTool.inputSchema.properties[key], 'render_clip schema exposes ' + key);
+  const amvTool: any = PRO_MCP_TOOLS.find((t: any) => t.name === 'openmotion_pro_plan_amv_sfx');
+  assert.ok(amvTool.inputSchema.properties.video && amvTool.inputSchema.properties.sceneThreshold, 'AMV planner can auto-detect cuts from a video');
+  const amv = await callProTool('openmotion_pro_plan_amv_sfx', { duration: 1, cuts: [0.5], includeTimeline: true, accentPreset: 'invertImpact',
+    audioTimeline: { duration: 1, beats: [0.5], onsets: { low: [{ t: 0.5, strength: 0.9 }], mid: [], high: [] }, sections: [] } });
+  assert.equal(amv.schema, 'openmotion.pro-amv-sfx.v1');
+  assert.equal(amv.detectedCuts, null);
+  assert.ok(amv.cues.cues.some((c: any) => c.file === '@impact' && c.t === 0.5));
+  assert.ok(amv.timeline.some((e: any) => e.preset === 'invertImpact'), 'accent preset is passed through to the accent timeline');
   const dir = mkdtempSync(path.join(tmpdir(), 'om-montage-'));
   try {
     const planPath = path.join(dir, 'montage-plan.json');

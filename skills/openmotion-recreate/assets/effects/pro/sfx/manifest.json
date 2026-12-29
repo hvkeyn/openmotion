@@ -1,0 +1,22 @@
+{
+  "schema": "openmotion.sfx-library-manifest.v1",
+  "license": "CC0-1.0",
+  "notes": "duration = seconds at source rate; bpmRange = music tempo range the one-shot fits best; energy 1-5; all entries are single one-shots unless tags include loop.",
+  "keys": {
+    "@whoosh-heavy": { "file": "whoosh-heavy.wav", "category": "whoosh", "duration": 0.456, "bpmRange": [60, 160], "energy": 4, "tags": ["cut", "swipe", "low", "transition"], "description": "Heavy low whoosh for beat cuts and big transitions." },
+    "@whoosh-fast": { "file": "whoosh-fast.wav", "category": "whoosh", "duration": 0.410, "bpmRange": [90, 200], "energy": 3, "tags": ["cut", "fast", "transition"], "description": "Fast tight whoosh for plain cuts and quick swipes." },
+    "@whoosh-soft": { "file": "whoosh-soft.wav", "category": "whoosh", "duration": 0.830, "bpmRange": [60, 140], "energy": 2, "tags": ["smooth", "airy", "transition"], "description": "Long airy whoosh for slow ramps and dreamy transitions." },
+    "@swish": { "file": "swish.wav", "category": "whoosh", "duration": 0.320, "bpmRange": [90, 190], "energy": 2, "tags": ["light", "beat", "shimmer"], "description": "Light swish for off-beat rhythmic texture." },
+    "@cymbal-rise": { "file": "cymbal-rise.wav", "category": "riser", "duration": 1.900, "bpmRange": [60, 180], "energy": 4, "tags": ["buildup", "drop", "riser"], "description": "Cymbal riser leading into a buildup or drop boundary." },
+    "@glass": { "file": "glass.wav", "category": "shimmer", "duration": 1.038, "bpmRange": [60, 150], "energy": 2, "tags": ["sparkle", "dreamy", "high"], "description": "Glass shimmer for elegant reveals and dreamy holds." },
+    "@bell": { "file": "bell.wav", "category": "shimmer", "duration": 0.650, "bpmRange": [60, 160], "energy": 2, "tags": ["sparkle", "accent", "high"], "description": "Bell accent for high onsets and cut-on-beat sparkle." },
+    "@glitch": { "file": "glitch.wav", "category": "glitch", "duration": 0.557, "bpmRange": [80, 180], "energy": 3, "tags": ["digital", "transition"], "description": "Digital glitch for tech edits and hard glitch transitions." },
+    "@impact": { "file": "impact_metal_heavy_000.ogg", "category": "impact", "duration": 0.168, "bpmRange": [60, 180], "energy": 5, "tags": ["metal", "cut", "hard", "low"], "description": "Short heavy metal impact for cut-on-beat hits." },
+    "@punch": { "file": "punch.wav", "category": "impact", "duration": 0.210, "bpmRange": [60, 180], "energy": 4, "tags": ["body", "hit", "low"], "description": "Dry punchy body hit for combo beats." },
+    "@thud": { "file": "thud.wav", "category": "impact", "duration": 0.540, "bpmRange": [60, 160], "energy": 4, "tags": ["low", "soft", "heavy"], "description": "Low soft thud for weighty landings without a metal edge." },
+    "@snap": { "file": "snap.wav", "category": "percussion", "duration": 0.164, "bpmRange": [80, 190], "energy": 3, "tags": ["short", "accent", "beat"], "description": "Short snap for off-beat accents and sync points." },
+    "@blade": { "file": "blade.wav", "category": "fx", "duration": 0.024, "bpmRange": [90, 200], "energy": 3, "tags": ["slash", "short", "sword"], "description": "Tiny blade slash for action accents." },
+    "@shutter": { "file": "shutter.wav", "category": "fx", "duration": 0.192, "bpmRange": [60, 180], "energy": 2, "tags": ["camera", "photo", "transition"], "description": "Camera shutter click for photo-style cuts." },
+    "@drop": { "file": "drop.wav", "category": "fx", "duration": 0.071, "bpmRange": [80, 180], "energy": 2, "tags": ["down", "low", "accent"], "description": "Short down-lilting drop for reversed or falling motion." }
+  }
+}
