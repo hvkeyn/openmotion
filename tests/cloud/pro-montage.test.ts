@@ -67,7 +67,7 @@ test('patchSegment changes only overlapping clips and reports a segment-only re-
 
 test('MCP tool catalogue exposes the three pro tools and patch tool edits a plan file', async () => {
   const names = PRO_MCP_TOOLS.map((t: any) => t.name);
-  for (const n of ['openmotion_pro_analyze_media', 'openmotion_pro_build_prototype', 'openmotion_pro_patch_segment', 'openmotion_pro_help', 'openmotion_pro_list_presets', 'openmotion_pro_probe_media', 'openmotion_pro_matte', 'openmotion_pro_upscale', 'openmotion_pro_inspect_run', 'openmotion_pro_render_clip']) assert.ok(names.includes(n), 'missing tool ' + n);
+  for (const n of ['openmotion_pro_analyze_media', 'openmotion_pro_build_prototype', 'openmotion_pro_patch_segment', 'openmotion_pro_help', 'openmotion_pro_list_presets', 'openmotion_pro_probe_media', 'openmotion_pro_matte', 'openmotion_pro_upscale', 'openmotion_pro_inspect_run', 'openmotion_pro_render_clip', 'openmotion_pro_plan_amv_sfx']) assert.ok(names.includes(n), 'missing tool ' + n);
   for (const tool of PRO_MCP_TOOLS) assert.equal(tool.inputSchema.type, 'object');
   const dir = mkdtempSync(path.join(tmpdir(), 'om-montage-'));
   try {

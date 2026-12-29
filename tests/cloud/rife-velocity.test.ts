@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBeatSpeedCurve, buildKeyframeSpeedCurve, pchipInterpolate, writePoolSample, dedupeGrayFrames, poolIndexForSourceFrame, poolBlendForSourceFrame, rifeCacheSignature, DEFAULT_DEDUP_THRESHOLD,
+import { buildBeatSpeedCurve, buildKeyframeSpeedCurve, pchipInterpolate, writePoolSample, applyShutterBlend, dedupeGrayFrames, poolIndexForSourceFrame, poolBlendForSourceFrame, rifeCacheSignature, DEFAULT_DEDUP_THRESHOLD,
   normalizedFrameMae, framePairMae, largeMotionBypass, largeMotionThresholdForSpeed, DEFAULT_MAX_FLOW_MAE, SLOWMO_BYPASS_RELAX } from '../../skills/openmotion-recreate/assets/effects/pro/rife-velocity.mjs';
 import sharp from 'sharp';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -202,5 +202,22 @@ test('writePoolSample blends fractional RIFE positions instead of copying the ne
       const raw = await sharp(dest).removeAlpha().raw().toBuffer();
       assert.ok(Math.abs(raw[0] - expected) <= 2, `position ${position}: expected ~${expected}, got ${raw[0]}`);
     }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('applyShutterBlend mixes each frame toward its unmodified previous neighbour', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'om-rife-shutter-'));
+  try {
+    const w = 8, h = 8;
+    for (let i = 0; i < 3; i++) {
+      await sharp(Buffer.alloc(w * h * 3, i * 100), { raw: { width: w, height: h, channels: 3 } }).png().toFile(path.join(dir, `frame-${String(i + 1).padStart(4, '0')}.png`));
+    }
+    const n = await applyShutterBlend(dir, 3, 0.5);
+    assert.equal(n, 2);
+    const read = async i => (await sharp(path.join(dir, `frame-${String(i + 1).padStart(4, '0')}.png`)).removeAlpha().raw().toBuffer())[0];
+    assert.ok(Math.abs(await read(0) - 0) <= 1, 'first frame stays untouched');
+    assert.ok(Math.abs(await read(1) - 50) <= 2, 'frame 2 = 100*0.5 + 0*0.5');
+    assert.ok(Math.abs(await read(2) - 150) <= 2, 'frame 3 = 200*0.5 + 100*0.5 (previous was still original)');
+    assert.equal(await applyShutterBlend(dir, 3, 0), 0, 'zero amount is a no-op');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

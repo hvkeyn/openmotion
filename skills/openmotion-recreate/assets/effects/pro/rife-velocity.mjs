@@ -8,7 +8,7 @@
  *      [--rife <rife-ncnn-vulkan exe>] [--model <rife-v4.6 dir>] [--preserve-outside-ramps] */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
@@ -315,8 +315,29 @@ export async function writePoolSample(poolDir, pool, position, dest) {
   return { a, b, mix };
 }
 
+/** Shutter-style motion blur: blend each output frame toward the previous output
+ *  frame (weight `amount`, 0..0.8). Iterating backwards keeps the source neighbour
+ *  untouched until it has been used. This is a temporal camera-shutter mix on top
+ *  of the optical-flow frames, giving Twixtor-like motion smear without re-running
+ *  RIFE. Returns the number of blended frames. */
+export async function applyShutterBlend(frameDir, frameCount, amount) {
+  const k = Math.max(0, Math.min(0.8, Number(amount) || 0));
+  if (k <= 0.001) return 0;
+  let blended = 0;
+  for (let i = frameCount - 1; i >= 1; i--) {
+    const dest = path.join(frameDir, `frame-${String(i + 1).padStart(4, '0')}.png`);
+    const prev = path.join(frameDir, `frame-${String(i).padStart(4, '0')}.png`);
+    const overlay = await sharp(prev).removeAlpha().ensureAlpha(k).png().toBuffer();
+    const tmp = path.join(frameDir, `.shutter-${i}.png`);
+    await sharp(dest).composite([{ input: overlay, blend: 'over' }]).png().toFile(tmp);
+    renameSync(tmp, dest);
+    blended++;
+  }
+  return blended;
+}
+
 /** Full RIFE retime: dedupe -> v4.6 Vulkan interpolation -> beat curve -> integral sampling -> frames + mp4. */
-export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, slowmoFactor = 0.3, dedupThreshold = DEFAULT_DEDUP_THRESHOLD, dedupe = true, factor = 4, maxFlowMae = DEFAULT_MAX_FLOW_MAE, intermediateLossless = false, preserveOutsideRamps = false, smoothCadence = false,
+export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, slowmoFactor = 0.3, dedupThreshold = DEFAULT_DEDUP_THRESHOLD, dedupe = true, factor = 4, maxFlowMae = DEFAULT_MAX_FLOW_MAE, intermediateLossless = false, preserveOutsideRamps = false, smoothCadence = false, motionBlur = 0,
   rifeExe = defaultRifePaths().exe, model = defaultRifePaths().model, ffmpeg = process.env.HYPERFRAMES_FFMPEG_PATH || 'ffmpeg' }) {
   mkdirSync(outDir, { recursive: true });
   const srcDir = path.join(outDir, 'src'), uniqueDir = path.join(outDir, 'unique'), poolDir = path.join(outDir, 'pool'), frameDir = path.join(outDir, 'frames');
@@ -376,13 +397,14 @@ export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, s
     schedule.push({ out: k, t: Number((k / fps).toFixed(3)), speed: point.speed, sourceTime: point.sourceTime, sourceFrame: Number(sourceFrame.toFixed(3)),
       poolFrame: Number(poolPos.toFixed(4)), poolFrameA: blend.a, poolFrameB: blend.b, poolMix: Number(blend.mix.toFixed(4)), sampleKind: blend.mix > 0 ? 'pool-blend' : 'pool-exact' });
   }
+  const shutterBlendedFrames = await applyShutterBlend(frameDir, frameCount, motionBlur);
   const retimedVideo = path.join(outDir, 'retimed.mp4');
   // Normal runs keep the compact CRF18 intermediate for compatibility. A
   // restored AI-upscale source uses lossless 4:4:4 so fine line art is not
   // compressed again before ProCompositor and the final delivery encode.
   run(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-framerate', String(fps), '-i', path.join(frameDir, 'frame-%04d.png'),
     '-c:v', 'libx264', '-preset', 'veryfast', ...(intermediateLossless ? ['-crf', '0', '-pix_fmt', 'yuv444p'] : ['-pix_fmt', 'yuv420p', '-crf', '18']), '-an', retimedVideo]);
-  const plan = { schema: RIFE_PLAN_SCHEMA, fps, curveMode: keyframed ? 'keyframes' : 'hardImpact', speedKeyframes: keyframed ? curve.keyframes : null, normalizeSpeed: keyframed ? curve.normalize : null, speedScale: keyframed ? curve.speedScale : null, slowmoFactor, whipFactor: curve.whipFactor, baselineSpeed: curve.baselineSpeed, rampFrames: curve.rampFrames, rampWindows: curve.rampWindows, preserveOutsideRamps: keepOnlyRamps, dedupThreshold, dedupe, maxFlowMae, slowmoBypassRelax: SLOWMO_BYPASS_RELAX, slowmoBypassMaxSpeed: SLOWMO_BYPASS_MAX_SPEED, intermediateLossless, smoothCadence, originalOutsideRampFrames: schedule.filter(s => s.sampleKind === 'original-outside-ramp').length, largeMotionBypassFrames: schedule.filter(s => s.sampleKind === 'large-motion-bypass').length, minRampGap: curve.minRampGap, factor,
+  const plan = { schema: RIFE_PLAN_SCHEMA, fps, curveMode: keyframed ? 'keyframes' : 'hardImpact', speedKeyframes: keyframed ? curve.keyframes : null, normalizeSpeed: keyframed ? curve.normalize : null, speedScale: keyframed ? curve.speedScale : null, slowmoFactor, whipFactor: curve.whipFactor, baselineSpeed: curve.baselineSpeed, rampFrames: curve.rampFrames, rampWindows: curve.rampWindows, preserveOutsideRamps: keepOnlyRamps, dedupThreshold, dedupe, maxFlowMae, motionBlur: Number(motionBlur) || 0, shutterBlendedFrames, slowmoBypassRelax: SLOWMO_BYPASS_RELAX, slowmoBypassMaxSpeed: SLOWMO_BYPASS_MAX_SPEED, intermediateLossless, smoothCadence, originalOutsideRampFrames: schedule.filter(s => s.sampleKind === 'original-outside-ramp').length, largeMotionBypassFrames: schedule.filter(s => s.sampleKind === 'large-motion-bypass').length, minRampGap: curve.minRampGap, factor,
     sourceFrames: frameCount, uniqueFrames: nU, duplicateFrames: dedup.duplicates, poolCount: pool.length, peaks: curve.peaks, schedule, curve: curve.keypoints };
   writeFileSync(path.join(outDir, 'rife-plan.json'), JSON.stringify(plan, null, 1));
   writeFileSync(path.join(outDir, 'rife-timeline.json'), JSON.stringify(curve, null, 1));
@@ -392,11 +414,11 @@ export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, s
 async function main() {
   const args = process.argv.slice(2), value = n => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
   const video = args[0];
-  if (!video || args.includes('--help') || !value('--out')) { console.log('Usage: node rife-velocity.mjs <video> --out <dir> --audio-timeline <audio-timeline.json> [--fps 30] [--slowmo-factor 0.3] [--dedup-threshold 0.003] [--no-dedupe] [--max-flow-mae 0.075] [--factor 4] [--rife exe] [--model dir]'); return; }
+  if (!video || args.includes('--help') || !value('--out')) { console.log('Usage: node rife-velocity.mjs <video> --out <dir> --audio-timeline <audio-timeline.json> [--fps 30] [--slowmo-factor 0.3] [--dedup-threshold 0.003] [--no-dedupe] [--max-flow-mae 0.075] [--factor 4] [--motion-blur 0..0.8] [--rife exe] [--model dir]'); return; }
   const timelinePath = value('--audio-timeline');
   const timeline = timelinePath ? JSON.parse(readFileSync(timelinePath, 'utf8')) : [];
   const result = await retimeWithRife({ video: path.resolve(video), audioTimeline: timeline, outDir: path.resolve(value('--out')), fps: Number(value('--fps') || 30),
-    slowmoFactor: Number(value('--slowmo-factor') || 0.3), dedupThreshold: Number(value('--dedup-threshold') || DEFAULT_DEDUP_THRESHOLD), dedupe: !args.includes('--no-dedupe'), factor: Number(value('--factor') || 4), maxFlowMae: Number(value('--max-flow-mae') || DEFAULT_MAX_FLOW_MAE), preserveOutsideRamps: args.includes('--preserve-outside-ramps'), smoothCadence: args.includes('--smooth-cadence'),
+    slowmoFactor: Number(value('--slowmo-factor') || 0.3), dedupThreshold: Number(value('--dedup-threshold') || DEFAULT_DEDUP_THRESHOLD), dedupe: !args.includes('--no-dedupe'), factor: Number(value('--factor') || 4), maxFlowMae: Number(value('--max-flow-mae') || DEFAULT_MAX_FLOW_MAE), motionBlur: Number(value('--motion-blur') || 0), preserveOutsideRamps: args.includes('--preserve-outside-ramps'), smoothCadence: args.includes('--smooth-cadence'),
     ...(value('--rife') ? { rifeExe: value('--rife') } : {}), ...(value('--model') ? { model: value('--model') } : {}) });
   console.log(`RIFE: ${result.frameCount} frames, unique ${result.uniqueFrames}, duplicates ${result.duplicateFrames}, pool ${result.poolCount} -> ${result.retimedVideo}`);
 }

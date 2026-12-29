@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { readSfxCues, buildSfxFfmpegArgs, SFX_CUE_SCHEMA } from '../../skills/openmotion-recreate/assets/effects/pro/pro-sfx.mjs';
+import { readSfxCues, buildSfxFfmpegArgs, resolveSfxFile, listSfxLibrary, SFX_CUE_SCHEMA, SFX_LIBRARY } from '../../skills/openmotion-recreate/assets/effects/pro/pro-sfx.mjs';
 
 test('sfx cues: resolves files relative to cue json, clamps gain/pan and reports bad rows', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'om-sfx-'));
@@ -78,4 +78,55 @@ test('sfx ffmpeg graph: delays, trims, pan, gain and un-normalised sum over base
   assert.ok(!fc2.includes('[base]'));
   assert.ok(fc2.includes('amix=inputs=2'));
   assert.throws(() => buildSfxFfmpegArgs({ cues: [], out: 'x', duration: 1 }), /at least one cue/);
+});
+
+test('bundled SFX library resolves @keys and lists CC0 entries', () => {
+  const lib = listSfxLibrary();
+  assert.ok(lib.length >= 8, 'bundled bank has at least 8 entries');
+  assert.ok(lib.every(x => x.available), 'all bundled SFX files exist: ' + lib.filter(x => !x.available).map(x => x.key).join(','));
+  assert.ok(Object.keys(SFX_LIBRARY).includes('@whoosh-fast'));
+  const fast = resolveSfxFile('@whoosh-fast', process.cwd());
+  assert.ok(fast && fast.endsWith('whoosh-fast.wav'));
+  assert.equal(resolveSfxFile('@nope', process.cwd()), null);
+  assert.equal(resolveSfxFile('rel.wav', 'C:/tmp'), path.resolve('C:/tmp', 'rel.wav'));
+});
+
+test('sfx cue controls: fades, pitch, duckDb and loudnorm are reflected in the graph', () => {
+  const cues = [
+    { t: 0.5, file: '@bell', gainDb: -6, fadeInMs: 20, fadeOutMs: 120, pitch: -12, duckDb: -6, clipDuration: 0.4 },
+    { t: 0.9, file: '@impact', gainDb: -2, trimStart: 0, clipDuration: null, pitch: 0, duckDb: 0 },
+  ];
+  const args = buildSfxFfmpegArgs({ baseAudio: 'base.wav', cues, out: 'mix.wav', duration: 1.5, loudnessTarget: -14 });
+  const fc = args[args.indexOf('-filter_complex') + 1];
+  assert.ok(fc.includes("volume=enable='between(t,0.500,0.900)':volume=0.5012"), 'base ducking window uses cue duration/duckDb: ' + fc);
+  assert.ok(fc.includes('afade=t=in:st=0:d=0.020'));
+  assert.ok(fc.includes('areverse,afade=t=in:st=0:d=0.120,areverse'), 'fade-out applied without knowing source duration');
+  assert.ok(fc.includes('asetrate=24000,aresample=48000'), '-12 semitones halves pitch/rate');
+  assert.ok(fc.includes('loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000'));
+});
+
+test('readSfxCues resolves @keys from a cue file and clamps new controls', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'om-sfx-lib-'));
+  try {
+    writeFileSync(path.join(dir, 'cues.json'), JSON.stringify({
+      duration: 1,
+      loudnessTarget: -14,
+      cues: [
+        { t: 0.2, file: '@whoosh-fast', gainDb: 9, pitch: 99, fadeInMs: 99999, fadeOutMs: -5, duckDb: -99, clipDuration: null },
+        { t: 0.4, file: '@nope' },
+      ],
+    }));
+    const parsed = readSfxCues(path.join(dir, 'cues.json'));
+    assert.equal(parsed.cues.length, 1);
+    assert.equal(parsed.errors.length, 1);
+    assert.match(parsed.errors[0], /unknown SFX library key/);
+    assert.equal(parsed.loudnessTarget, -14);
+    const c = parsed.cues[0];
+    assert.ok(c.file.endsWith('whoosh-fast.wav'));
+    assert.equal(c.pitch, 24, 'pitch clamp');
+    assert.equal(c.fadeInMs, 10000, 'fade clamp');
+    assert.equal(c.fadeOutMs, 0);
+    assert.equal(c.duckDb, -48);
+    assert.equal(c.clipDuration, null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

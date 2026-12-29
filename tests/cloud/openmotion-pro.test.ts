@@ -289,6 +289,14 @@ test('scene frame selection rounds millisecond-precision HyperFrames times', () 
   assert.ok(renderLine.includes('Math.round(t * FPS)'), 'nearest frame, not floor: ' + renderLine);
 });
 
+test('motion blur CLI flag is parsed and clamped', () => {
+  const args = parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--motion-blur', '0.3']);
+  assert.equal(args.motionBlur, 0.3);
+  assert.equal(buildRunConfig(args).motionBlur, 0.3);
+  assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--motion-blur', '5'])).motionBlur, 0.8);
+  assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4'])).motionBlur, 0);
+});
+
 test('smoothCadence interpolates continuously across a multi-frame duplicate gap', async () => {
   const { poolIndexForSourceFrame } = await import('../../skills/openmotion-recreate/assets/effects/pro/rife-velocity.mjs');
   const sparse = [0, 2, 4]; const poolCount = 9;

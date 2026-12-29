@@ -46,6 +46,7 @@ The main OpenMotion HTTP MCP (`/mcp`, project/design tools) is separate; the loc
 - Preflight: ~12 low-res headless-Chrome (D3D11) frames pick overrides; a clean clip should pass preflight; `--no-preflight --max-heal 1` is the deterministic fallback for one high render.
 - HUD is drawn last, in display space, after deband/grade/blur; 48 px safe margin; white #F4F6F8 + orange #FF4D00, dark shadow.
 - Full alpha edge decontamination (`decontaminate_edge`) is applied to learned mattes (background colour does not remain on semi-transparent boundary pixels).
+- AMV/SFX: keyframed speed ramps (`speedKeyframes` in the velocity timeline), `--motion-blur 0..0.8`, automatic beat/cut SFX planning (`openmotion_pro_plan_amv_sfx`) and a bundled CC0 SFX bank with `@whoosh-fast`, `@impact`, `@bell`... — see the `amv-sfx` help topic.
 
 ## Extending this help
 
