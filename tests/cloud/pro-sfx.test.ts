@@ -10,7 +10,7 @@ test('sfx cues: resolves files relative to cue json, clamps gain/pan and reports
   try {
     writeFileSync(path.join(dir, 'whoosh.wav'), 'x');
     writeFileSync(path.join(dir, 'hit.wav'), 'x');
-    writeFileSync(path.join(dir, 'cues.json'), JSON.stringify({
+    writeFileSync(path.join(dir, 'cues.json'), '\uFEFF' + JSON.stringify({
       schema: SFX_CUE_SCHEMA, duration: 1,
       cues: [
         { t: 0.733, file: 'hit.wav', gainDb: 42, pan: 9, name: 'emerald-hit' },

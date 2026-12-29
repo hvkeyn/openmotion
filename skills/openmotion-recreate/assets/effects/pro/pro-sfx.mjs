@@ -64,7 +64,7 @@ export function resolveSfxFile(file, baseDir = process.cwd()) {
 
 /** Read + validate cues. Returns `{ cues, errors, duration, schema, loudnessTarget }`; never throws on bad cue rows. */
 export function readSfxCues(cuePath, { duration = null } = {}) {
-  const raw = JSON.parse(readFileSync(cuePath, 'utf8'));
+  const raw = JSON.parse(readFileSync(cuePath, 'utf8').replace(/^\uFEFF/, ''));
   const list = Array.isArray(raw) ? raw : (raw.cues ?? []);
   const base = path.dirname(path.resolve(cuePath));
   const total = Number(duration ?? raw.duration ?? 0);
