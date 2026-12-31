@@ -136,10 +136,22 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
       const monoTL = rd(10, 10), monoTR = rd(W - 10, 10), monoBL = rd(10, H - 10), monoBR = rd(W - 10, H - 10);
       comp9.setTexture(0, black); comp9.setTexture(1, black);
       comp9.render({ ...base, time: 1 / 30, trail: 0.6, trailGain: 1, frameStep: 1 / 30 }); rd = readPixels(); const trailAfterMono = rd(10, 10);
+      // Stage 39: Colorista-style grading controls on a neutral grey field.
+      const grey = document.createElement('canvas'); grey.width = W; grey.height = H; const gr = grey.getContext('2d')!;
+      gr.fillStyle = 'rgb(128,128,128)'; gr.fillRect(0, 0, W, H);
+      const comp10 = new ProCompositor(canvas); comp10.setTexture(0, grey); comp10.setTexture(1, grey);
+      comp10.render({ ...base }); rd = readPixels(); const greyPlain = rd(80, 50);
+      comp10.render({ ...base, temperature: 1 }); rd = readPixels(); const greyWarm = rd(80, 50);
+      comp10.render({ ...base, temperature: -1 }); rd = readPixels(); const greyCool = rd(80, 50);
+      comp10.render({ ...base, gain: [1.25, 1.0, 0.75] }); rd = readPixels(); const greyGain = rd(80, 50);
+      comp10.render({ ...base, lift: [0.1, 0, 0] }); rd = readPixels(); const greyLift = rd(80, 50);
+      comp10.render({ ...base, colorLutPreset: 'filmWarm' }); rd = readPixels(); const greyWarmLut = rd(80, 50);
+      comp10.render({ ...base, vibrance: 1 }); rd = readPixels(); const greyVibrance = rd(80, 50);
       return { plain, wrapped, withMid, patternPlain, patternSharp, patternLut, flareBase, flareHalation, flareStreak, zoomCap, motionCap, motionFg,
         maskOnlyLast, maskOnlyInterior, maskOnlyHazePlain, maskOnlyHazeGuarded, debandLast, depthLast, hudLast, hudTopLeft, hudCenter,
         invertTopLeft, afterInvertTopLeft, trailFirst, trailSecond, trailSecondFrame, trailJump, invertWithTrail, trailAfterInvert,
-        monoTL, monoTR, monoBL, monoBR, trailAfterMono };
+        monoTL, monoTR, monoBL, monoBR, trailAfterMono,
+        greyPlain, greyWarm, greyCool, greyGain, greyLift, greyWarmLut, greyVibrance };
     });
 
     // 1) Orientation: the DOM top-left quadrant of the source must stay top-left after the WebGL pass.
@@ -205,6 +217,14 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
     assert.ok(result.monoTR[0] > 200 && result.monoTR[1] > 200 && result.monoTR[2] > 200, 'green luma becomes white: ' + result.monoTR);
     assert.ok(result.monoBR[0] > 200 && result.monoBR[1] > 200 && result.monoBR[2] > 200, 'white stays white: ' + result.monoBR);
     assert.ok(result.trailAfterMono[0] > 100 && result.trailAfterMono[1] < 70, 'trail after monoImpact keeps the normal red frame: ' + result.trailAfterMono);
+    // 13) Stage 39: white balance, RGB gain, lift, vibrance and the filmWarm LUT.
+    assert.ok(result.greyPlain[0] >= 118 && result.greyPlain[0] <= 138, 'neutral grey input stays neutral: ' + result.greyPlain);
+    assert.ok(result.greyWarm[0] > result.greyWarm[2] + 8, 'temperature +1 warms the frame: ' + result.greyWarm);
+    assert.ok(result.greyCool[2] > result.greyCool[0] + 8, 'temperature -1 cools the frame: ' + result.greyCool);
+    assert.ok(result.greyGain[0] > result.greyPlain[0] + 5 && result.greyGain[2] < result.greyPlain[2] - 10, 'RGB gain scales channels: ' + result.greyGain + ' vs ' + result.greyPlain);
+    assert.ok(result.greyLift[0] > result.greyPlain[0] + 3, 'lift adds to the shadow range: ' + result.greyLift);
+    assert.ok(result.greyWarmLut[0] > result.greyWarmLut[2] + 5, 'filmWarm LUT warms neutral grey: ' + result.greyWarmLut);
+    assert.ok(Math.abs(result.greyVibrance[0] - result.greyPlain[0]) <= 2, 'vibrance keeps neutral grey neutral: ' + result.greyVibrance);
   } finally {
     if (browser) await browser.close();
     await new Promise<void>(resolve => server.close(() => resolve()));

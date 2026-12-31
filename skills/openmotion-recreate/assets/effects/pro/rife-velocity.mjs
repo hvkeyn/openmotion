@@ -392,6 +392,42 @@ export async function writePoolSample(poolDir, pool, position, dest) {
   return { a, b, mix };
 }
 
+/** Source-frame positions across an open shutter for optical-flow motion blur
+ *  (RSMB-style): the sampling window is `flowBlur` of the output frame interval
+ *  (0.5 = 180° shutter). `speed` is source frames per output frame, so a faster
+ *  section gets a wider smear and a slow-motion hold almost none — physically the
+ *  same way a real shutter integrates motion. Returns `taps` evenly spaced positions. */
+export function flowShutterSamples({ sourceFrame, speed, flowBlur = 0, taps = 3 } = {}) {
+  const blur = Math.max(0, Math.min(1, Number(flowBlur) || 0));
+  const n = Math.max(1, Math.min(9, Math.round(Number(taps) || 3)));
+  if (blur <= 0.0001 || n < 2) return [Number(sourceFrame)];
+  const half = 0.5 * blur * Math.max(0, Number(speed) || 0);
+  if (half <= 1e-6) return [Number(sourceFrame)];
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(Number(sourceFrame) + half * (2 * i / (n - 1) - 1));
+  return out;
+}
+
+/** Shutter-integrated optical-flow motion blur (RSMB-like): average the RIFE pool
+ *  samples at several fractional positions. Sequential alpha blending keeps the
+ *  running mean — after adding tap k (1-based) with alpha 1/k, result = mean(taps). */
+export async function writePoolAverage(poolDir, pool, positions, dest) {
+  if (!positions?.length) throw new Error('writePoolAverage: positions required');
+  if (positions.length === 1) return { taps: 1, ...(await writePoolSample(poolDir, pool, positions[0], dest)) };
+  await writePoolSample(poolDir, pool, positions[0], dest);
+  let last = { a: 0, b: 0, mix: 0 };
+  for (let j = 1; j < positions.length; j++) {
+    const tap = path.join(path.dirname(dest), `.flow-tap-${process.pid}-${j}.png`);
+    last = await writePoolSample(poolDir, pool, positions[j], tap);
+    const overlay = await sharp(tap).removeAlpha().ensureAlpha(1 / (j + 1)).png().toBuffer();
+    const cur = await sharp(dest).removeAlpha().ensureAlpha(1).png().toBuffer();
+    const avg = tap + '.avg.png';
+    await sharp(cur).composite([{ input: overlay, blend: 'over' }]).png().toFile(avg);
+    renameSync(avg, dest); rmSync(tap, { force: true });
+  }
+  return { taps: positions.length, last };
+}
+
 /** Shutter-style motion blur: blend each output frame toward the previous output
  *  frame (weight `amount`, 0..0.8). Iterating backwards keeps the source neighbour
  *  untouched until it has been used. This is a temporal camera-shutter mix on top
@@ -414,7 +450,7 @@ export async function applyShutterBlend(frameDir, frameCount, amount) {
 }
 
 /** Full RIFE retime: dedupe -> v4.6 Vulkan interpolation -> beat curve -> integral sampling -> frames + mp4. */
-export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, slowmoFactor = 0.3, dedupThreshold = DEFAULT_DEDUP_THRESHOLD, dedupe = true, factor = 4, maxFlowMae = DEFAULT_MAX_FLOW_MAE, intermediateLossless = false, preserveOutsideRamps = false, smoothCadence = false, motionBlur = 0, tta = false,
+export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, slowmoFactor = 0.3, dedupThreshold = DEFAULT_DEDUP_THRESHOLD, dedupe = true, factor = 4, maxFlowMae = DEFAULT_MAX_FLOW_MAE, intermediateLossless = false, preserveOutsideRamps = false, smoothCadence = false, motionBlur = 0, tta = false, flowBlur = 0, flowTaps = 3,
   rifeExe = defaultRifePaths().exe, model = defaultRifePaths().model, ffmpeg = process.env.HYPERFRAMES_FFMPEG_PATH || 'ffmpeg' }) {
   mkdirSync(outDir, { recursive: true });
   const srcDir = path.join(outDir, 'src'), uniqueDir = path.join(outDir, 'unique'), poolDir = path.join(outDir, 'pool'), frameDir = path.join(outDir, 'frames');
@@ -477,6 +513,19 @@ export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, s
         sampleKind: 'large-motion-bypass', bypassPair: bypass.pairIndex, bypassMae: Number(bypass.mae.toFixed(4)), bypassThreshold: Number(bypassThreshold.toFixed(4)) });
       continue;
     }
+    // RSMB-style optical-flow motion blur: average several RIFE pool samples across
+    // the open shutter. Bypassed frames above keep crisp source cuts.
+    if (Number(flowBlur) > 0.0001 && Number(flowTaps) >= 2 && nU > 1) {
+      const shutterSamples = flowShutterSamples({ sourceFrame, speed: point.speed, flowBlur: Number(flowBlur), taps: Number(flowTaps) });
+      if (shutterSamples.length > 1) {
+        const poolSamples = shutterSamples.map(sf => poolIndexForSourceFrame(sf, dedup.unique, pool.length, smoothCadence));
+        const avg = await writePoolAverage(poolDir, pool, poolSamples, dest);
+        schedule.push({ out: k, t: Number((k / fps).toFixed(3)), speed: point.speed, sourceTime: point.sourceTime, sourceFrame: Number(sourceFrame.toFixed(3)),
+          poolFrame: Number(poolPos.toFixed(4)), poolFrameA: null, poolFrameB: null, poolMix: 0, sampleKind: 'pool-flow-blur', flowTaps: avg.taps,
+          flowPositions: poolSamples.map(p => Number(p.toFixed(3))) });
+        continue;
+      }
+    }
     // Default path: single continuous RIFE path for every output frame. The
     // smooth S-curve is the only thing changing source timing. Stage 23's
     // preserveOutsideRamps opt-in uses original frames outside these ramps.
@@ -497,6 +546,8 @@ export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, s
     preserveOutsideRamps: keepOnlyRamps, dedupThreshold, dedupe, maxFlowMae, motionBlur: Number(motionBlur) || 0, shutterBlendedFrames,
     tta: Boolean(tta), model: path.basename(model), poolRequested: poolCount,
     slowmoBypassRelax: SLOWMO_BYPASS_RELAX, slowmoBypassMaxSpeed: SLOWMO_BYPASS_MAX_SPEED, intermediateLossless, smoothCadence,
+    flowBlur: Math.max(0, Math.min(1, Number(flowBlur) || 0)), flowTaps: Math.max(1, Math.min(9, Math.round(Number(flowTaps) || 3))),
+    flowBlurredFrames: schedule.filter(s => s.sampleKind === 'pool-flow-blur').length,
     originalOutsideRampFrames: schedule.filter(s => s.sampleKind === 'original-outside-ramp').length, largeMotionBypassFrames: schedule.filter(s => s.sampleKind === 'large-motion-bypass').length,
     minRampGap: curve.minRampGap, factor,
     sourceFrames: frameCount, outputFrames: outFrames, outputDuration: Number((outFrames / fps).toFixed(3)),
@@ -509,11 +560,11 @@ export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, s
 async function main() {
   const args = process.argv.slice(2), value = n => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
   const video = args[0];
-  if (!video || args.includes('--help') || !value('--out')) { console.log('Usage: node rife-velocity.mjs <video> --out <dir> --audio-timeline <audio-timeline.json> [--fps 30] [--slowmo-factor 0.3] [--dedup-threshold 0.003] [--no-dedupe] [--max-flow-mae 0.075] [--factor 4] [--motion-blur 0..0.8] [--tta] [--rife exe] [--model dir]'); console.log('Velocity timeline with "timebase":"source" and speedKeyframes in source time lengthens the output (literal slow motion); default output timebase keeps the duration.'); return; }
+  if (!video || args.includes('--help') || !value('--out')) { console.log('Usage: node rife-velocity.mjs <video> --out <dir> --audio-timeline <audio-timeline.json> [--fps 30] [--slowmo-factor 0.3] [--dedup-threshold 0.003] [--no-dedupe] [--max-flow-mae 0.075] [--factor 4] [--motion-blur 0..0.8] [--flow-blur 0..1] [--flow-taps 3] [--tta] [--rife exe] [--model dir]'); console.log('Velocity timeline with "timebase":"source" and speedKeyframes in source time lengthens the output (literal slow motion); default output timebase keeps the duration.'); console.log('--flow-blur integrates the RIFE pool across an open shutter (RSMB-style optical-flow motion blur).'); return; }
   const timelinePath = value('--audio-timeline');
   const timeline = timelinePath ? JSON.parse(readFileSync(timelinePath, 'utf8')) : [];
   const result = await retimeWithRife({ video: path.resolve(video), audioTimeline: timeline, outDir: path.resolve(value('--out')), fps: Number(value('--fps') || 30),
-    slowmoFactor: Number(value('--slowmo-factor') || 0.3), dedupThreshold: Number(value('--dedup-threshold') || DEFAULT_DEDUP_THRESHOLD), dedupe: !args.includes('--no-dedupe'), factor: Number(value('--factor') || 4), maxFlowMae: Number(value('--max-flow-mae') || DEFAULT_MAX_FLOW_MAE), motionBlur: Number(value('--motion-blur') || 0), preserveOutsideRamps: args.includes('--preserve-outside-ramps'), smoothCadence: args.includes('--smooth-cadence'), tta: args.includes('--tta'),
+    slowmoFactor: Number(value('--slowmo-factor') || 0.3), dedupThreshold: Number(value('--dedup-threshold') || DEFAULT_DEDUP_THRESHOLD), dedupe: !args.includes('--no-dedupe'), factor: Number(value('--factor') || 4), maxFlowMae: Number(value('--max-flow-mae') || DEFAULT_MAX_FLOW_MAE), motionBlur: Number(value('--motion-blur') || 0), flowBlur: Number(value('--flow-blur') || 0), flowTaps: Number(value('--flow-taps') || 3), preserveOutsideRamps: args.includes('--preserve-outside-ramps'), smoothCadence: args.includes('--smooth-cadence'), tta: args.includes('--tta'),
     ...(value('--rife') ? { rifeExe: value('--rife') } : {}), ...(value('--model') ? { model: value('--model') } : {}) });
   console.log(`RIFE: ${result.frameCount} frames, unique ${result.uniqueFrames}, duplicates ${result.duplicateFrames}, pool ${result.poolCount} -> ${result.retimedVideo}`);
 }

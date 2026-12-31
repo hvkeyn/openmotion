@@ -32,6 +32,8 @@ export const DEFAULT_THRESHOLDS = {
   sharpnessDrop: 0.35, sharpnessRefMin: 0.0005,
   // Presets whose look intentionally uses DOF / zoom / spin optical blur.
   sharpnessExemptPresets: ['parallax25D', 'softRomantic', 'goldenSunset', 'dreamyAnime', 'bassDropShake', 'whipZoomIn', 'whipZoomOut', 'spinTransition'],
+  // Stylised low-contrast looks (pastel/film haze): FLAT_CONTRAST would grade the look itself.
+  flatContrastExemptPresets: ['pastelDream'],
 };
 
 const lumaOf = (r, g, b) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
@@ -136,7 +138,8 @@ export function analyzeFrame(rgba, { width, height, mask = null, preset = null, 
     value: { darkShare: Number(borderDarkShare.toFixed(3)), innerDarkShare: Number(innerDarkShare.toFixed(3)), borderRatio: Number(borderRatio.toFixed(3)) },
     message: `border dark share ${(borderDarkShare * 100).toFixed(1)}% (inner ${(innerDarkShare * 100).toFixed(1)}%), border/interior brightness ${borderRatio.toFixed(2)}`,
     recommendation: 'check mirrorUV at extreme zoom / shake: the frame edge is uncovered or repeating' });
-  if (p90 - p10 < t.rangeMin) issues.push({ code: 'FLAT_CONTRAST', severity: 'WARN', value: Number((p90 - p10).toFixed(3)),
+  const flatExempt = Array.isArray(t.flatContrastExemptPresets) && t.flatContrastExemptPresets.includes(preset);
+  if (p90 - p10 < t.rangeMin && !flatExempt) issues.push({ code: 'FLAT_CONTRAST', severity: 'WARN', value: Number((p90 - p10).toFixed(3)),
     message: `luma p10 ${p10.toFixed(2)} to p90 ${p90.toFixed(2)} is flat`, recommendation: 'add contrast / S-curve or check the source grade' });
   if (p90 < t.p90Min) issues.push({ code: 'DARK_FRAME', severity: 'WARN', value: Number(p90.toFixed(3)), message: `p90 luma ${p90.toFixed(2)} is very dark`,
     recommendation: 'raise exposure / lower vignette' });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBeatSpeedCurve, buildKeyframeSpeedCurve, buildStretchSpeedCurve, pchipInterpolate, writePoolSample, applyShutterBlend, dedupeGrayFrames, poolIndexForSourceFrame, poolBlendForSourceFrame, rifeCacheSignature, DEFAULT_DEDUP_THRESHOLD,
+import { buildBeatSpeedCurve, buildKeyframeSpeedCurve, buildStretchSpeedCurve, pchipInterpolate, writePoolSample, writePoolAverage, flowShutterSamples, applyShutterBlend, dedupeGrayFrames, poolIndexForSourceFrame, poolBlendForSourceFrame, rifeCacheSignature, DEFAULT_DEDUP_THRESHOLD,
   normalizedFrameMae, framePairMae, largeMotionBypass, largeMotionThresholdForSpeed, DEFAULT_MAX_FLOW_MAE, SLOWMO_BYPASS_RELAX } from '../../skills/openmotion-recreate/assets/effects/pro/rife-velocity.mjs';
 import sharp from 'sharp';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -253,5 +253,33 @@ test('applyShutterBlend mixes each frame toward its unmodified previous neighbou
     assert.ok(Math.abs(await read(1) - 50) <= 2, 'frame 2 = 100*0.5 + 0*0.5');
     assert.ok(Math.abs(await read(2) - 150) <= 2, 'frame 3 = 200*0.5 + 100*0.5 (previous was still original)');
     assert.equal(await applyShutterBlend(dir, 3, 0), 0, 'zero amount is a no-op');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('flow shutter samples span the open shutter and pool averaging equals the tap mean', async () => {
+  assert.deepEqual(flowShutterSamples({ sourceFrame: 10, speed: 1, flowBlur: 0 }), [10]);
+  assert.deepEqual(flowShutterSamples({ sourceFrame: 10, speed: 1, flowBlur: 0.5, taps: 1 }), [10]);
+  const three = flowShutterSamples({ sourceFrame: 10, speed: 1.6, flowBlur: 0.5, taps: 3 });
+  assert.equal(three.length, 3);
+  assert.ok(Math.abs(three[0] - 9.6) < 1e-9 && three[1] === 10 && Math.abs(three[2] - 10.4) < 1e-9, 'half-open 180 degree window in source frames');
+  const five = flowShutterSamples({ sourceFrame: 10, speed: 1, flowBlur: 1, taps: 5 });
+  assert.deepEqual(five, [9.5, 9.75, 10, 10.25, 10.5]);
+  const slow = flowShutterSamples({ sourceFrame: 10, speed: 0.25, flowBlur: 0.5, taps: 3 });
+  assert.ok((slow[2] - slow[0]) > 0 && (slow[2] - slow[0]) < (three[2] - three[0]) / 4, 'slow motion smears proportionally less than real-time motion');
+  const dir = mkdtempSync(path.join(tmpdir(), 'om-rife-flowblur-'));
+  try {
+    const w = 8, h = 8;
+    for (let i = 0; i < 3; i++) {
+      await sharp(Buffer.alloc(w * h * 3, i * 100), { raw: { width: w, height: h, channels: 3 } }).png().toFile(path.join(dir, `p${i}.png`));
+    }
+    const pool = ['p0.png', 'p1.png', 'p2.png'];
+    const out = path.join(dir, 'avg.png');
+    const avg = await writePoolAverage(dir, pool, [0, 1, 2], out);
+    assert.equal(avg.taps, 3);
+    const raw = await sharp(out).removeAlpha().raw().toBuffer();
+    assert.ok(Math.abs(raw[0] - 100) <= 2, 'mean of 0,100,200 is 100: got ' + raw[0]);
+    await writePoolAverage(dir, pool, [0.5, 1.5], out);
+    const raw2 = await sharp(out).removeAlpha().raw().toBuffer();
+    assert.ok(Math.abs(raw2[0] - 100) <= 2, 'mean of 50 and 150 is 100: got ' + raw2[0]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

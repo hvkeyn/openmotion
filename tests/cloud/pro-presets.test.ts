@@ -79,9 +79,9 @@ test('style flag maps timeline entries to the themed preset and is validated', (
 });
 
 
-test('expanded library: 26 presets, new shader filters and no over-bright bloom presets', () => {
-  assert.equal(Object.keys(PRO_PRESETS).length, 26);
-  for (const name of ['bassDropShake','whipZoomIn','whipZoomOut','spinTransition','flashImpact','invertImpact','monoImpact','amvSfx','digitalGlitch','darkPhonk','crtDatamosh','epicTrailer','godRaysGlow','dramaticSlowMo','anamorphicFlare','goldenSunset','dreamyAnime','animeRemaster','cleanAnimeEdit']) assert.ok((PRO_PRESETS as any)[name], name);
+test('expanded library: 30 presets, new shader filters and no over-bright bloom presets', () => {
+  assert.equal(Object.keys(PRO_PRESETS).length, 30);
+  for (const name of ['bassDropShake','whipZoomIn','whipZoomOut','spinTransition','flashImpact','invertImpact','monoImpact','amvSfx','filmPrint','filmCool','noirFilm','pastelDream','digitalGlitch','darkPhonk','crtDatamosh','epicTrailer','godRaysGlow','dramaticSlowMo','anamorphicFlare','goldenSunset','dreamyAnime','animeRemaster','cleanAnimeEdit']) assert.ok((PRO_PRESETS as any)[name], name);
   const fields = ['sharpenStrength','clarity','halation','anamorphicStreak','glitchAmount','rgbSplitDir','zoomBlurStrength','spinBlurAngle','letterboxRatio','colorLutPreset'];
   for (const name of Object.keys(PRO_PRESETS)) {
     const o: any = (PRO_PRESETS as any)[name].evaluate(0.4, { width: 1280, height: 720 });
@@ -95,6 +95,7 @@ test('expanded library: 26 presets, new shader filters and no over-bright bloom 
   assert.ok(PRO_STYLES.includes('epic' as any) && PRO_STYLES.includes('action' as any) && PRO_STYLES.includes('glitch' as any) && PRO_STYLES.includes('remaster' as any));
   assert.ok(PRO_STYLES.includes('cleanAnimeEdit' as any));
   assert.ok(PRO_STYLES.includes('amvSfx' as any), 'AMV SFX style (teal-cyan edit look) is selectable');
+  for (const s of ['filmPrint', 'filmCool', 'noir', 'pastelDream']) assert.ok(PRO_STYLES.includes(s as any), 'style ' + s);
 });
 
 test('cleanAnimeEdit: native palette, gentle grade, rim/wrap/bloom, and snap zoom + micro-shake only on strong beats', () => {
@@ -132,7 +133,7 @@ test('Stage 24: all blackLift is zero except vhsRetro; digitalGlitch is now a re
   for (const name of Object.keys(PRO_PRESETS)) {
     const o: any = (PRO_PRESETS as any)[name].evaluate(0.4, { width: 1920, height: 1080 });
     assert.equal(typeof o.blackLift, 'number', name + ' must expose blackLift');
-    if (name === 'vhsRetro') assert.ok(o.blackLift > 0, 'vhsRetro keeps its intentional lift');
+    if (['vhsRetro', 'filmCool', 'pastelDream'].includes(name)) assert.ok(o.blackLift > 0, name + ' keeps its intentional film-emulation lift');
     else assert.equal(o.blackLift, 0, name + ' blackLift must be zero');
   }
   const glitch: any = PRO_PRESETS.digitalGlitch.evaluate(0.5, { width: 1920, height: 1080 });

@@ -48,6 +48,15 @@ export function applyPresetOverrides(options, o = {}) {
   if (o.invertAdd !== undefined) out.invert = clamp01((out.invert ?? 0) + (Number(o.invertAdd) || 0));
   if (o.monoImpactMul !== undefined) out.monoImpact = clamp01((out.monoImpact ?? 0) * Number(o.monoImpactMul) || 0);
   if (o.monoThresholdAdd !== undefined) out.monoThreshold = Math.max(0.05, Math.min(0.95, (out.monoThreshold ?? 0.48) + (Number(o.monoThresholdAdd) || 0)));
+  // Stage 39: Colorista-class grading overrides (absolute values) so any timeline
+  // can tune a look without adding a new preset: overrides: { filmPrint: { temperature: 0.3, ... } }.
+  for (const k of ['temperature', 'tint', 'highlights', 'shadows', 'vibrance', 'hue']) {
+    if (o[k] !== undefined && Number.isFinite(Number(o[k]))) out[k] = Number(o[k]);
+  }
+  for (const k of ['lift', 'gamma', 'gain', 'splitShadow', 'splitHighlight']) {
+    if (Array.isArray(o[k]) && o[k].length >= 3 && o[k].slice(0, 3).every(v => Number.isFinite(Number(v)))) out[k] = o[k].slice(0, 3).map(Number);
+  }
+  if (typeof o.colorLutPreset === 'string') out.colorLutPreset = o.colorLutPreset;
   // A finished master sometimes needs the animated look without any synthetic
   // film grain: grainAdd/grainMul let a timeline switch it off per preset
   // instead of baking noise into clean line art or causing bloom speckle.
@@ -414,10 +423,82 @@ export const PRO_PRESETS = {
       }, overrides);
     },
   },
+  filmPrint: {
+    id: 'filmPrint', title: 'Film Print',
+    description: 'Warm print film emulation: filmWarm LUT, lift/gamma/gain, halation, grain, flicker and subtle gate weave.',
+    duration: 2.0,
+    evaluate(p, { time = 0 } = {}, overrides = {}) {
+      const weaveX = 0.00035 * Math.sin(time * 2.1) + 0.00012 * Math.sin(time * 7.3 + 1.0);
+      const weaveY = 0.00025 * Math.sin(time * 1.7 + 0.4) + 0.00010 * Math.sin(time * 5.9 + 2.0);
+      const flicker = 1 + 0.006 * Math.sin(time * 8.7) + 0.004 * Math.sin(time * 13.3 + 0.7);
+      return applyPresetOverrides({
+        ...gradeBase, ...wrapBase, zoom: 1.0 + 0.004 * Math.sin(Math.PI * p), rotate: 0, shakeX: weaveX, shakeY: weaveY,
+        chroma: 0.003, distort: 0, bloomThreshold: 0.68, bloomKnee: 0.2, bloomRadius: 1.1, bloomIntensity: 0.26,
+        contrast: 0.34, saturation: 1.04, exposure: 0.98 * flicker, vignette: 0.26, grain: 0.012, blackLift: 0.0,
+        halation: 0.38, anamorphicStreak: 0.12, sharpenStrength: 0.14, clarity: 0.10, debandStrength: 0.2,
+        temperature: 0.2, tint: 0.02, lift: [0.006, 0.002, -0.004], gamma: [1.03, 1.0, 0.97], gain: [1.03, 1.0, 0.94],
+        highlights: 0.06, shadows: 0.0, vibrance: 0.12, hue: 0, splitShadow: [-0.03, 0.015, 0.05], splitHighlight: [0.05, 0.02, -0.02],
+        colorLutPreset: 'filmWarm',
+      }, overrides);
+    },
+  },
+  filmCool: {
+    id: 'filmCool', title: 'Cool Film Print',
+    description: 'Cool print film emulation: filmCool LUT, cyan-green shadows, soft grain, halation and gentle gate weave.',
+    duration: 2.0,
+    evaluate(p, { time = 0 } = {}, overrides = {}) {
+      const weaveX = 0.00028 * Math.sin(time * 1.9 + 0.6) + 0.00010 * Math.sin(time * 6.1 + 1.4);
+      const weaveY = 0.00022 * Math.sin(time * 1.5) + 0.00009 * Math.sin(time * 5.3 + 0.2);
+      const flicker = 1 + 0.004 * Math.sin(time * 9.1 + 0.5);
+      return applyPresetOverrides({
+        ...gradeBase, ...wrapBase, zoom: 1.0, rotate: 0, shakeX: weaveX, shakeY: weaveY, chroma: 0.0025, distort: 0,
+        bloomThreshold: 0.7, bloomKnee: 0.18, bloomRadius: 1, bloomIntensity: 0.22, contrast: 0.3, saturation: 1.02,
+        exposure: 1.0 * flicker, vignette: 0.24, grain: 0.01, blackLift: 0.004,
+        halation: 0.25, anamorphicStreak: 0.08, sharpenStrength: 0.16, clarity: 0.12, debandStrength: 0.2,
+        temperature: -0.18, tint: 0.03, lift: [0.0, 0.008, 0.014], gamma: [0.99, 1.02, 1.04], gain: [0.96, 1.01, 1.05],
+        highlights: 0.05, shadows: 0.08, vibrance: 0.15, hue: 0, splitShadow: [-0.02, 0.02, 0.045], splitHighlight: [0.0, 0.02, 0.012],
+        colorLutPreset: 'filmCool',
+      }, overrides);
+    },
+  },
+  noirFilm: {
+    id: 'noirFilm', title: 'Noir Film',
+    description: 'High-contrast monochrome film look with warm silver tone, red halation, heavy grain and gate weave.',
+    duration: 2.0,
+    evaluate(p, { time = 0 } = {}, overrides = {}) {
+      return applyPresetOverrides({
+        ...gradeBase, ...wrapBase, zoom: 1.0 + 0.02 * Math.sin(Math.PI * p), rotate: 0,
+        shakeX: 0.0002 * Math.sin(time * 2.3), shakeY: 0.00015 * Math.sin(time * 1.9 + 0.3),
+        chroma: 0.002, distort: 0, bloomThreshold: 0.66, bloomKnee: 0.2, bloomRadius: 1.1, bloomIntensity: 0.16,
+        contrast: 0.5, saturation: 0, exposure: 0.98, vignette: 0.38, grain: 0.02, blackLift: 0.0,
+        halation: 0.32, anamorphicStreak: 0.08, sharpenStrength: 0.2, clarity: 0.16, debandStrength: 0.25,
+        temperature: 0, tint: 0, lift: [0.004, 0.004, 0.006], gamma: [1.0, 1.0, 1.02], gain: [1.0, 1.0, 1.02],
+        highlights: 0.06, shadows: -0.05, vibrance: 0, hue: 0, splitShadow: [0, 0, 0], splitHighlight: [0, 0, 0],
+        colorLutPreset: 'filmWarm',
+      }, overrides);
+    },
+  },
+  pastelDream: {
+    id: 'pastelDream', title: 'Pastel Dream',
+    description: 'Lifted, low-contrast pastel look: soft bloom, reduced saturation, gentle split tone and fine grain.',
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      const pulse = Math.sin(Math.PI * clamp01(p));
+      return applyPresetOverrides({
+        ...gradeBase, ...wrapBase, zoom: 1.01 + 0.008 * pulse, rotate: 0, shakeX: 0.0005 * pulse, shakeY: 0.0004 * pulse,
+        chroma: 0.004, distort: 0, bloomThreshold: 0.52, bloomKnee: 0.26, bloomRadius: 1.35, bloomIntensity: 0.42,
+        contrast: 0.26, saturation: 0.94, exposure: 1.03, vignette: 0.12, grain: 0.008, blackLift: 0.022,
+        halation: 0.28, anamorphicStreak: 0.1, sharpenStrength: 0.1, clarity: 0.08, debandStrength: 0.25,
+        temperature: 0.08, tint: -0.02, lift: [0.03, 0.02, 0.03], gamma: [1.04, 1.03, 1.05], gain: [1.0, 1.0, 1.02],
+        highlights: -0.04, shadows: 0.08, vibrance: 0.25, hue: 0, splitShadow: [-0.01, 0.012, 0.025], splitHighlight: [0.03, 0.02, 0.0],
+        colorLutPreset: 'none',
+      }, overrides);
+    },
+  },
 };
 
-export const PRO_STYLES = ['default', 'cyberpunk', 'vhs', 'romantic', 'epic', 'action', 'glitch', 'remaster', 'cleanAnimeEdit', 'amvSfx'];
-const STYLE_PRESET = { cyberpunk: 'cyberpunkChromatic', vhs: 'vhsRetro', romantic: 'softRomantic', epic: 'epicTrailer', action: 'bassDropShake', glitch: 'digitalGlitch', remaster: 'animeRemaster', cleanAnimeEdit: 'cleanAnimeEdit', amvSfx: 'amvSfx' };
+export const PRO_STYLES = ['default', 'cyberpunk', 'vhs', 'romantic', 'epic', 'action', 'glitch', 'remaster', 'cleanAnimeEdit', 'amvSfx', 'filmPrint', 'filmCool', 'noir', 'pastelDream'];
+const STYLE_PRESET = { cyberpunk: 'cyberpunkChromatic', vhs: 'vhsRetro', romantic: 'softRomantic', epic: 'epicTrailer', action: 'bassDropShake', glitch: 'digitalGlitch', remaster: 'animeRemaster', cleanAnimeEdit: 'cleanAnimeEdit', amvSfx: 'amvSfx', filmPrint: 'filmPrint', filmCool: 'filmCool', noir: 'noirFilm', pastelDream: 'pastelDream' };
 
 /** Apply a style flag: maps every timeline entry to that theme preset (default = unchanged). */
 export function applyStyleToTimeline(timeline, style = 'default') {

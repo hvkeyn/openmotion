@@ -111,6 +111,9 @@ uniform float uHasDepth, uDepthStrength, uDofFocusDistance, uDebandStrength, uHa
 uniform vec2 uParallaxOffset, uHudShake, uHudParallaxOffset;
 uniform vec3 uWrapTint;
 uniform float uContrast, uSaturation, uVignette, uGrain, uTime;
+uniform float uTemperature, uTint, uHighlights, uShadows, uVibrance, uHueShift;
+uniform float uGradeActive;
+uniform vec3 uLift, uGamma, uGain, uSplitShadow, uSplitHighlight;
 uniform float uTrailAmount, uTrailGain;
 uniform vec2 uTrailShift;
 uniform sampler2D uTrail;
@@ -339,6 +342,24 @@ void main() {
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(luma), col, uSaturation);
   col = col * (1.0 - uBlackLift) + uBlackLift;
+  // Stage 39: Colorista-class grading controls on the composed, tone-mapped colour.
+  // White balance -> lift/gamma/gain -> tonal -> vibrance/hue -> split tone.
+  // The whole chain is gated so ungraded presets stay bit-identical to the old shader.
+  if (uGradeActive > 0.5) {
+    float gradeLum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col *= vec3(1.0 + 0.18 * uTemperature, 1.0, 1.0 - 0.18 * uTemperature);
+    col *= vec3(1.0 + 0.06 * uTint, 1.0 - 0.12 * uTint, 1.0 + 0.06 * uTint);
+    col = pow(max(col, vec3(0.00001)), vec3(1.0) / max(uGamma, vec3(0.1)));
+    col *= uGain;
+    col += uLift * (1.0 - smoothstep(0.0, 0.55, gradeLum)) * 0.5;
+    col *= 1.0 + uHighlights * smoothstep(0.55, 1.0, gradeLum) * 0.35;
+    col *= 1.0 + uShadows * (1.0 - smoothstep(0.0, 0.45, gradeLum)) * 0.35;
+    float gradeSat = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);
+    col = mix(vec3(gradeLum), col, 1.0 + uVibrance * (1.0 - smoothstep(0.0, 0.6, gradeSat)) * 0.7);
+    if (abs(uHueShift) > 0.001) { vec3 hsvShift = rgb2hsv(clamp(col, 0.0, 4.0)); hsvShift.x = fract(hsvShift.x + uHueShift / 360.0); col = hsv2rgb(hsvShift); }
+    gradeLum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col += uSplitShadow * (1.0 - smoothstep(0.0, 0.5, gradeLum)) * 0.25 + uSplitHighlight * smoothstep(0.45, 1.0, gradeLum) * 0.25;
+  }
   // Applied to the already-composited bg+fg color (not to uScene).
   if (uColorLutPreset > 0.5) {
     float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -346,7 +367,22 @@ void main() {
     else if (uColorLutPreset < 2.5) { col = mix(vec3(lum), col, 0.62); col = col * 1.08 + 0.02; }
     else if (uColorLutPreset < 3.5) { col *= vec3(1.10, 1.02, 0.86); col += vec3(0.03, 0.015, 0.0) * (1.0 - smoothstep(0.0, 0.6, lum)); }
     else if (uColorLutPreset < 4.5) { col *= vec3(0.88, 0.98, 1.10); }
-    else { col = mix(vec3(lum), col, 1.22); }
+    else if (uColorLutPreset < 5.5) { col = mix(vec3(lum), col, 1.22); }
+    else if (uColorLutPreset < 6.5) { // filmWarm print: warm highlights, teal shadows, rich mids
+      col = mix(vec3(lum), col, 1.06);
+      col *= vec3(1.06, 1.0, 0.92);
+      col += vec3(-0.004, 0.003, 0.008) * (1.0 - smoothstep(0.0, 0.24, lum));
+      col += vec3(0.014, 0.006, -0.005) * smoothstep(0.3, 0.85, lum);
+    }
+    else if (uColorLutPreset < 7.5) { // filmCool print: cyan-green cast, cool highlights
+      col *= vec3(0.92, 1.0, 1.06);
+      col += vec3(-0.004, 0.006, 0.010) * (1.0 - smoothstep(0.0, 0.4, lum));
+      col += vec3(-0.004, 0.007, 0.008) * smoothstep(0.5, 1.0, lum);
+    }
+    else { // filmVivid: saturated print with warm mids
+      col = mix(vec3(lum), col, 1.20);
+      col *= vec3(1.035, 1.0, 0.97);
+    }
   }
   float vigMask = smoothstep(0.35, 0.85, length(uv - 0.5));
   col *= 1.0 - uVignette * vigMask;
@@ -623,6 +659,8 @@ export class ProCompositor {
     const { time = 0, mix = 0, maskOnly = false, zoom = 1, rotate = 0, shakeX = 0, shakeY = 0, chroma = 0, distort = 0,
       bloomThreshold = 0.66, bloomKnee = 0.18, bloomRadius = 1, bloomIntensity = 0.35,
       contrast = 0.3, saturation = 1.05, vignette = 0.25, grain = 0.008,
+      temperature = 0, tint = 0, highlights = 0, shadows = 0, vibrance = 0, hue = 0,
+      lift = [0, 0, 0], gamma = [1, 1, 1], gain = [1, 1, 1], splitShadow = [0, 0, 0], splitHighlight = [0, 0, 0],
       wrapSize = 0.02, wrapIntensity = 0.5, wrapTint = [1, 1, 1], wrapMode = 'screen', motionBlur = true, motionBlurSamples = 14,
       dofFocusDistance = 0, dofBlurRadius = 0, dofAperture = 0, dofBgDepth = 1, exposure = 1, maskedBloom = true,
       scanlineStrength = 0, scanlineCount = 240, chromaBleed = 0, retroJitter = 0, vignetteWarmth = 0, blackLift = 0,
@@ -649,7 +687,7 @@ export class ProCompositor {
     const trailPrev = this.lastTrailTime;
     const trailReset = trailPrev === null || time <= trailPrev + 1e-5 || (frameStep > 0 && time - trailPrev > frameStep * 1.5);
     const trailApplied = trailOn && !trailReset ? trailAmount : 0;
-    const LUT = { none: 0, tealOrange: 1, bleachBypass: 2, goldenHour: 3, coldSteel: 4, vibrantAnime: 5 };
+    const LUT = { none: 0, tealOrange: 1, bleachBypass: 2, goldenHour: 3, coldSteel: 4, vibrantAnime: 5, filmWarm: 6, filmCool: 7, filmVivid: 8 };
     const lutIndex = typeof options.colorLutPreset === 'string' ? (LUT[options.colorLutPreset] ?? 0) : Number(options.colorLutPreset ?? 0);
     // Z-depth to defocus: pro-math.depthOfFieldPx(depth, focus, aperture), clamped to blurRadius px.
     const dofPx = dofBlurRadius > 0 && dofAperture > 0
@@ -755,6 +793,24 @@ export class ProCompositor {
     gl.uniform1f(f.uRadialBlur, Math.max(0, Number(radialBlur) || 0));
     gl.uniform1f(f.uLetterboxRatio, letterboxRatio); gl.uniform1f(f.uColorLutPreset, lutIndex);
     gl.uniform1f(f.uContrast, contrast); gl.uniform1f(f.uSaturation, saturation); gl.uniform1f(f.uVignette, vignette);
+    const vec3opt = (v, fallback) => Array.isArray(v) && v.length >= 3 && [0, 1, 2].every(i => Number.isFinite(Number(v[i])))
+      ? [Number(v[0]), Number(v[1]), Number(v[2])] : fallback;
+    const clampOpt = (v, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) ? Number(v) : 0));
+    const temperatureV = clampOpt(temperature, -1, 1), tintV = clampOpt(tint, -1, 1);
+    const highlightsV = clampOpt(highlights, -1, 1), shadowsV = clampOpt(shadows, -1, 1);
+    const vibranceV = clampOpt(vibrance, -1, 1), hueV = clampOpt(hue, -180, 180);
+    const liftV = vec3opt(lift, [0, 0, 0]), gammaV = vec3opt(gamma, [1, 1, 1]), gainV = vec3opt(gain, [1, 1, 1]);
+    const splitShadowV = vec3opt(splitShadow, [0, 0, 0]), splitHighlightV = vec3opt(splitHighlight, [0, 0, 0]);
+    const near = (v, target) => Math.abs(v - target) > 1e-6;
+    const gradeActive = temperatureV !== 0 || tintV !== 0 || highlightsV !== 0 || shadowsV !== 0 || vibranceV !== 0 || hueV !== 0
+      || [...liftV, ...splitShadowV, ...splitHighlightV].some(v => near(v, 0))
+      || [...gammaV, ...gainV].some(v => near(v, 1));
+    gl.uniform1f(f.uGradeActive, gradeActive ? 1 : 0);
+    gl.uniform1f(f.uTemperature, temperatureV); gl.uniform1f(f.uTint, tintV);
+    gl.uniform1f(f.uHighlights, highlightsV); gl.uniform1f(f.uShadows, shadowsV);
+    gl.uniform1f(f.uVibrance, vibranceV); gl.uniform1f(f.uHueShift, hueV);
+    gl.uniform3f(f.uLift, ...liftV); gl.uniform3f(f.uGamma, ...gammaV); gl.uniform3f(f.uGain, ...gainV);
+    gl.uniform3f(f.uSplitShadow, ...splitShadowV); gl.uniform3f(f.uSplitHighlight, ...splitHighlightV);
     gl.uniform1f(f.uGrain, grain); gl.uniform1f(f.uTime, time);
     this.bind(9, this.trailRead.texture, f.uTrail);
     gl.uniform1f(f.uTrailAmount, trailApplied);

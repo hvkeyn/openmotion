@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PRO_RUN_SCHEMA, parseProArgs, buildRunConfig, buildDefaultTimeline, resolveRenderTempDir, getMaskConfidence, buildSceneHtml, finalMuxTarget, mattingCacheSignature, parseTrailShift } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
-import { PRO_PRESETS, applyDofGate, DOF_PRESET_NAMES, EFFECT_FRAME_PRESETS } from '../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs';
+import { PRO_PRESETS, applyPresetOverrides, applyDofGate, DOF_PRESET_NAMES, EFFECT_FRAME_PRESETS } from '../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs';
 import { normalizeProMode, DEFAULT_PRO_MODE, summarizeProRunManifest } from '../../shared/pro-mode.ts';
 import { buildEditPlan } from '../../skills/openmotion-recreate/scripts/reference_combine.mjs';
 
@@ -290,6 +290,45 @@ test('RIFE model and TTA flags are parsed for retime quality experiments', () =>
   const dflt = buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4']));
   assert.equal(dflt.rifeModel, null);
   assert.equal(dflt.rifeTta, false);
+});
+
+test('RSMB-style flow shutter flags are parsed, clamped and rejected when invalid', () => {
+  const cfg = buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--flow-blur', '0.5', '--flow-taps', '5']));
+  assert.equal(cfg.flowBlur, 0.5);
+  assert.equal(cfg.flowTaps, 5);
+  const dflt = buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4']));
+  assert.equal(dflt.flowBlur, 0);
+  assert.equal(dflt.flowTaps, 3);
+  assert.throws(() => parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--flow-blur', '1.5']));
+  assert.throws(() => parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--flow-taps', '1']));
+});
+
+test('film look presets carry the new grading fields', () => {
+  const film: any = (PRO_PRESETS as any).filmPrint.evaluate(0.3, { time: 0.4 });
+  assert.equal(film.colorLutPreset, 'filmWarm');
+  assert.equal(film.temperature, 0.2);
+  assert.ok(film.halation > 0.3 && film.grain > 0.01, 'film halation and grain');
+  assert.ok(film.lift && film.gamma && film.gain && film.splitShadow, 'grading controls present');
+  const noir: any = (PRO_PRESETS as any).noirFilm.evaluate(0.3, { time: 0.4 });
+  assert.equal(noir.saturation, 0);
+  assert.ok(noir.contrast >= 0.5 && noir.grain <= 0.02);
+  const pastel: any = (PRO_PRESETS as any).pastelDream.evaluate(0.3, {});
+  assert.ok(pastel.blackLift > 0.015 && pastel.contrast < 0.3 && pastel.bloomIntensity > 0.3);
+});
+
+test('grading fields can be tuned through timeline overrides', () => {
+  const base: any = (PRO_PRESETS as any).smoothFlow.evaluate(0.4, {});
+  const tuned: any = applyPresetOverrides(base, { temperature: 0.35, tint: -0.1, vibrance: 0.4, lift: [0.02, 0, -0.01], gamma: [1.1, 1, 0.95], gain: [1.05, 1, 0.9], highlights: 0.2, shadows: -0.1, hue: 12, splitShadow: [0, 0.01, 0.03], splitHighlight: [0.04, 0.02, 0], colorLutPreset: 'filmWarm' });
+  assert.equal(tuned.temperature, 0.35);
+  assert.equal(tuned.tint, -0.1);
+  assert.equal(tuned.vibrance, 0.4);
+  assert.deepEqual(tuned.lift, [0.02, 0, -0.01]);
+  assert.deepEqual(tuned.gamma, [1.1, 1, 0.95]);
+  assert.deepEqual(tuned.gain, [1.05, 1, 0.9]);
+  assert.equal(tuned.hue, 12);
+  assert.deepEqual(tuned.splitShadow, [0, 0.01, 0.03]);
+  assert.equal(tuned.colorLutPreset, 'filmWarm');
+  assert.equal(base.temperature, undefined, 'override does not mutate the preset defaults');
 });
 
 test('echo/trail and SFX stem flags are parsed, clamped and wired into the scene', () => {

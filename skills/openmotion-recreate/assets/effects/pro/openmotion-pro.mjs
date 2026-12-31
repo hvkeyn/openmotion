@@ -49,7 +49,7 @@ export function parseTrailShift(value) {
 
 export function parseProArgs(argv) {
   const out = { video: null, audio: null, out: null, fps: 30, width: 1280, matting: 'auto', maxHeal: 3, workDir: null,
-    model: null, python: null, rife: null, rifeModel: null, rifeTta: false, style: 'default', velocity: 'off', upscale: null, slowmoFactor: 0.3, motionBlur: 0, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, timeline: null, velocityTimeline: null, customBg: null, midTexture: null, rim: null, sfx: null, trail: 0, trailShift: null, trailGain: 0.65, sfxStems: false, cadence: true, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false, losslessFrames: false, outCrf: 18, preflight: true };
+    model: null, python: null, rife: null, rifeModel: null, rifeTta: false, style: 'default', velocity: 'off', upscale: null, slowmoFactor: 0.3, motionBlur: 0, flowBlur: 0, flowTaps: 3, maxFlowMae: DEFAULT_MAX_FLOW_MAE, start: null, duration: null, preset: null, timeline: null, velocityTimeline: null, customBg: null, midTexture: null, rim: null, sfx: null, trail: 0, trailShift: null, trailGain: 0.65, sfxStems: false, cadence: true, checkDeps: false, dryRun: false, json: false, noCache: false, noDedupe: false, noLetterbox: false, losslessFrames: false, outCrf: 18, preflight: true };
   const map = { '--video': 'video', '--audio': 'audio', '--out': 'out', '--work-dir': 'workDir', '--model': 'model', '--python': 'python', '--rife': 'rife' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -90,6 +90,8 @@ export function parseProArgs(argv) {
     else if (a === '--trail-shift') out.trailShift = argv[++i];
     else if (a === '--trail-gain') out.trailGain = Number(argv[++i]);
     else if (a === '--motion-blur') out.motionBlur = Number(argv[++i]);
+    else if (a === '--flow-blur') out.flowBlur = Number(argv[++i]);
+    else if (a === '--flow-taps') out.flowTaps = Number(argv[++i]);
     else if (a === '--rife-model') out.rifeModel = argv[++i];
     else if (a === '--rife-tta') out.rifeTta = true;
     else if (map[a]) out[map[a]] = argv[++i];
@@ -108,6 +110,8 @@ export function parseProArgs(argv) {
   if (!(Number.isFinite(out.trail) && out.trail >= 0 && out.trail <= 0.95)) throw new Error('--trail must be in 0..0.95');
   if (out.trailShift !== null && parseTrailShift(out.trailShift) === null) throw new Error('--trail-shift must be "x,y" with values in -0.2..0.2');
   if (!(Number.isFinite(out.trailGain) && out.trailGain >= 0 && out.trailGain <= 1)) throw new Error('--trail-gain must be in 0..1');
+  if (!(Number.isFinite(out.flowBlur) && out.flowBlur >= 0 && out.flowBlur <= 1)) throw new Error('--flow-blur must be in 0..1');
+  if (!(Number.isInteger(out.flowTaps) && out.flowTaps >= 2 && out.flowTaps <= 9)) throw new Error('--flow-taps must be an integer 2..9');
   if (!Number.isFinite(out.fps) || out.fps <= 0) throw new Error('--fps must be a positive number');
   if (!Number.isFinite(out.width) || out.width < 64) throw new Error('--width must be >= 64');
     if (!Number.isInteger(out.maxHeal) || out.maxHeal < 1 || out.maxHeal > 10) throw new Error('--max-heal must be an integer 1..10');
@@ -130,7 +134,7 @@ export function buildRunConfig(args) {
   const workDir = args.workDir ? path.resolve(args.workDir) : path.join(path.dirname(out), path.basename(out).replace(/\.mp4$/i, '') + '.work');
   return { schema: PRO_RUN_SCHEMA, video, audio, out, workDir, fps: args.fps ?? 30, width: args.width ?? 1280,
     matting: args.matting ?? 'auto', maxHeal: args.maxHeal ?? 3, model: args.model || 'auto', style: args.style || 'default',
-    velocity: args.velocity || 'off', upscale: args.style === 'remaster' ? 'auto' : (args.upscale ?? 'off'), upscaleAuto: args.upscale == null, slowmoFactor: args.slowmoFactor ?? 0.3, motionBlur: Math.max(0, Math.min(0.8, Number(args.motionBlur) || 0)), maxFlowMae: args.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE,
+    velocity: args.velocity || 'off', upscale: args.style === 'remaster' ? 'auto' : (args.upscale ?? 'off'), upscaleAuto: args.upscale == null, slowmoFactor: args.slowmoFactor ?? 0.3, motionBlur: Math.max(0, Math.min(0.8, Number(args.motionBlur) || 0)), flowBlur: Math.max(0, Math.min(1, Number(args.flowBlur) || 0)), flowTaps: Math.max(2, Math.min(9, Math.round(Number(args.flowTaps) || 3))), maxFlowMae: args.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE,
     start: args.start ?? null, duration: args.duration ?? null, preset: args.preset ?? null,
     timeline: args.timeline ? path.resolve(args.timeline) : null, velocityTimeline: args.velocityTimeline ? path.resolve(args.velocityTimeline) : null,
     customBg: args.customBg ? path.resolve(args.customBg) : null, midTexture: args.midTexture ? path.resolve(args.midTexture) : null, rim: args.rim ?? null, hud: args.hud ? path.resolve(args.hud) : null,
@@ -501,6 +505,7 @@ export async function runPipeline(config) {
     const rifeModelPath = config.rifeModel ? (path.isAbsolute(config.rifeModel) ? config.rifeModel : path.join(path.dirname(rifePaths.exe), config.rifeModel)) : rifePaths.model;
     const rifeSig = rifeCacheSignature({ video: fileSig(videoForUpscale), fps, width, slowmoFactor: config.slowmoFactor ?? 0.3, dedup: DEFAULT_DEDUP_THRESHOLD,
       rifeModel: rifeModelPath, rifeTta: Boolean(config.rifeTta), timebase: vt.timebase === 'source' ? 'source' : 'output',
+      flowBlur: config.flowBlur ?? 0, flowTaps: config.flowTaps ?? 3,
       retimeImpl: 2, // v2: fixed rife-ncnn-vulkan pool mapping (M=N*factor) + source-time stretch
       slowmoBypassRelax: SLOWMO_BYPASS_RELAX, slowmoBypassMaxSpeed: SLOWMO_BYPASS_MAX_SPEED, motionBlur: config.motionBlur ?? 0,
       speedKeyframes: vt.speedKeyframes ?? null, normalizeSpeed: vt.normalizeSpeed !== false,
@@ -511,7 +516,7 @@ export async function runPipeline(config) {
     if (cache.rifeSig === rifeSig && existsSync(path.join(rifeDir, 'retimed.mp4')) && existsSync(rifePlan)) velocityInfo = JSON.parse(readFileSync(rifePlan, 'utf8'));
     else {
       const r = await retimeWithRife({ video: videoForUpscale, audioTimeline: vt, outDir: rifeDir, fps, slowmoFactor: config.slowmoFactor ?? 0.3,
-    dedupThreshold: DEFAULT_DEDUP_THRESHOLD, dedupe: !config.noDedupe, factor: 4, maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, motionBlur: config.motionBlur ?? 0, intermediateLossless: losslessIntermediate,
+    dedupThreshold: DEFAULT_DEDUP_THRESHOLD, dedupe: !config.noDedupe, factor: 4, maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, motionBlur: config.motionBlur ?? 0, flowBlur: config.flowBlur ?? 0, flowTaps: config.flowTaps ?? 3, intermediateLossless: losslessIntermediate,
         preserveOutsideRamps: Boolean(vt.preserveOutsideRamps), smoothCadence: Boolean(config.smoothCadence), tta: Boolean(config.rifeTta),
         ...(config.rifeModel ? { model: rifeModelPath, rifeExe: rifePaths.exe } : {}), ffmpeg });
       velocityInfo = r.plan; cache.rifeSig = rifeSig; writeFileSync(cacheFile, JSON.stringify(cache, null, 1));
@@ -691,7 +696,7 @@ export async function runPipeline(config) {
     sfx: sfxInfo ? { cuesPath: sfxInfo.cuesPath, cueCount: sfxInfo.cueCount, mixPath: 'sfx-mix.wav', baseAudio: audioSource || null,
       loudnessTarget: sfxInfo.loudnessTarget ?? null,
       stems: sfxInfo.stems ? { dir: 'sfx-stems', sfx: 'sfx-stems/sfx-only.wav', base: sfxInfo.stems.base ? 'sfx-stems/base-ducked.wav' : null } : null } : null,
-    config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null, hud: hudConfig?.enabled ? hudConfig : null, depthModel: layers?.depthModel ?? null, noDedupe: Boolean(config.noDedupe), noLetterbox: Boolean(config.noLetterbox), upscale: config.upscale || 'off', maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, losslessFrames: Boolean(config.losslessFrames), outCrf: config.outCrf ?? 18, trail: config.trail ?? 0, trailShift: config.trailShift ?? [0, 0], trailGain: config.trailGain ?? 0.65, sfxStems: Boolean(config.sfxStems), cadence: config.cadence !== false, rifeModel: config.rifeModel || null, rifeTta: Boolean(config.rifeTta) },
+    config: { fps, width: W, height: H, matting, maxHeal, frames, duration, style: config.style || 'default', model: config.model || 'auto', preset: config.preset ?? null, start: config.start ?? null, clipDuration: config.duration ?? null, customBg: config.customBg ?? null, midTexture: config.midTexture ?? null, rimIntensity: config.rim ?? null, hud: hudConfig?.enabled ? hudConfig : null, depthModel: layers?.depthModel ?? null, noDedupe: Boolean(config.noDedupe), noLetterbox: Boolean(config.noLetterbox), upscale: config.upscale || 'off', maxFlowMae: config.maxFlowMae ?? DEFAULT_MAX_FLOW_MAE, losslessFrames: Boolean(config.losslessFrames), outCrf: config.outCrf ?? 18, trail: config.trail ?? 0, trailShift: config.trailShift ?? [0, 0], trailGain: config.trailGain ?? 0.65, sfxStems: Boolean(config.sfxStems), cadence: config.cadence !== false, rifeModel: config.rifeModel || null, rifeTta: Boolean(config.rifeTta), flowBlur: config.flowBlur ?? 0, flowTaps: config.flowTaps ?? 3 },
     timeline: { path: 'audio-timeline.json', trimmedPath: 'audio-timeline-trimmed.json', default: Boolean(timelineData.default), entries: timeline.length, presetCounts,
       flowTransitionFrames: timelineData.flowFrames?.frames?.length ?? 0,
       authored: config.timeline ?? null, velocityTimeline: config.velocityTimeline ?? null },
@@ -703,7 +708,7 @@ export async function runPipeline(config) {
       cadence: cadenceSummary },
     heal: { accepted: result.accepted, iterations: result.iterations, overrides: result.overrides, historyPath: 'heal-history.json' },
     preflight: preflight ? { accepted: preflight.accepted ?? false, attempts: preflight.attempts ?? 0, error: preflight.error ?? null, report: preflight.attempts ? 'preflight/qa-report.json' : null } : null,
-  velocity: velocityInfo ? { planPath: 'retime/rife-plan.json', curveMode: velocityInfo.curveMode ?? 'hardImpact', timebase: velocityInfo.timebase ?? 'output', model: velocityInfo.model ?? null, tta: velocityInfo.tta ?? false, outputFrames: velocityInfo.outputFrames ?? null, outputDuration: velocityInfo.outputDuration ?? null, motionBlur: velocityInfo.motionBlur ?? 0, shutterBlendedFrames: velocityInfo.shutterBlendedFrames ?? 0, sourceFrames: velocityInfo.sourceFrames, uniqueFrames: velocityInfo.uniqueFrames,
+  velocity: velocityInfo ? { planPath: 'retime/rife-plan.json', curveMode: velocityInfo.curveMode ?? 'hardImpact', timebase: velocityInfo.timebase ?? 'output', model: velocityInfo.model ?? null, tta: velocityInfo.tta ?? false, outputFrames: velocityInfo.outputFrames ?? null, outputDuration: velocityInfo.outputDuration ?? null, motionBlur: velocityInfo.motionBlur ?? 0, shutterBlendedFrames: velocityInfo.shutterBlendedFrames ?? 0, flowBlur: velocityInfo.flowBlur ?? 0, flowTaps: velocityInfo.flowTaps ?? 3, flowBlurredFrames: velocityInfo.flowBlurredFrames ?? 0, sourceFrames: velocityInfo.sourceFrames, uniqueFrames: velocityInfo.uniqueFrames,
       duplicateFrames: velocityInfo.duplicateFrames, poolCount: velocityInfo.poolCount, factor: velocityInfo.factor, slowmoFactor: velocityInfo.slowmoFactor,
       dedupe: velocityInfo.dedupe ?? true, dedupThreshold: velocityInfo.dedupThreshold ?? DEFAULT_DEDUP_THRESHOLD, minRampGap: velocityInfo.minRampGap ?? 1.2 } : null,
     upscale: upscaleInfo ? { path: 'upscale/upscale-manifest.json', ...upscaleInfo } : null,

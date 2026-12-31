@@ -6,6 +6,14 @@ import path from 'node:path';
 import { analyzeFrame, auditFrames, laplacianVariance } from '../../skills/openmotion-recreate/assets/effects/pro/pro-qa.mjs';
 import { analyzeCadenceGrayFrames, DEFAULT_CADENCE_THRESHOLDS } from '../../skills/openmotion-recreate/assets/effects/pro/pro-qa.mjs';
 
+test('flatContrastExemptPresets exempts the stylised pastel look but not ordinary presets', () => {
+  const grey = frame(() => [128, 128, 128]);
+  const pastel = analyzeFrame(grey, { width: W, height: H, preset: 'pastelDream' });
+  assert.ok(!pastel.issues.some((i: any) => i.code === 'FLAT_CONTRAST'), 'pastelDream is exempt from FLAT_CONTRAST');
+  const plain = analyzeFrame(grey, { width: W, height: H, preset: 'smoothFlow' });
+  assert.ok(plain.issues.some((i: any) => i.code === 'FLAT_CONTRAST'), 'ordinary presets are still checked');
+});
+
 const W = 64, H = 48;
 function frame(paint: (x: number, y: number) => [number, number, number]) {
   const rgba = new Uint8Array(W * H * 4);
