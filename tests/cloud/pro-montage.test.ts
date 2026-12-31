@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { buildScenes, parseSceneTimes, motionScore, buildMontagePlan, patchSegment, renderMontagePlan, buildConcatArgs, segmentSignature, MONTAGE_SCHEMA } from '../../skills/openmotion-recreate/assets/effects/pro/pro-montage.mjs';
 import { PRO_MCP_TOOLS, callProTool } from '../../skills/openmotion-recreate/assets/effects/pro/pro-mcp.mjs';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,18 +67,32 @@ test('patchSegment changes only overlapping clips and reports a segment-only re-
 
 test('MCP tool catalogue exposes the three pro tools and patch tool edits a plan file', async () => {
   const names = PRO_MCP_TOOLS.map((t: any) => t.name);
-  for (const n of ['openmotion_pro_analyze_media', 'openmotion_pro_build_prototype', 'openmotion_pro_patch_segment', 'openmotion_pro_help', 'openmotion_pro_list_presets', 'openmotion_pro_probe_media', 'openmotion_pro_matte', 'openmotion_pro_upscale', 'openmotion_pro_inspect_run', 'openmotion_pro_render_clip', 'openmotion_pro_plan_amv_sfx']) assert.ok(names.includes(n), 'missing tool ' + n);
+  for (const n of ['openmotion_pro_analyze_media', 'openmotion_pro_build_prototype', 'openmotion_pro_patch_segment', 'openmotion_pro_help', 'openmotion_pro_list_presets', 'openmotion_pro_probe_media', 'openmotion_pro_matte', 'openmotion_pro_upscale', 'openmotion_pro_inspect_run', 'openmotion_pro_render_clip', 'openmotion_pro_plan_amv_sfx', 'openmotion_pro_synth_sfx']) assert.ok(names.includes(n), 'missing tool ' + n);
   for (const tool of PRO_MCP_TOOLS) assert.equal(tool.inputSchema.type, 'object');
   const renderTool: any = PRO_MCP_TOOLS.find((t: any) => t.name === 'openmotion_pro_render_clip');
   for (const key of ['trail', 'trailShift', 'sfxStems', 'cadence']) assert.ok(renderTool.inputSchema.properties[key], 'render_clip schema exposes ' + key);
   const amvTool: any = PRO_MCP_TOOLS.find((t: any) => t.name === 'openmotion_pro_plan_amv_sfx');
   assert.ok(amvTool.inputSchema.properties.video && amvTool.inputSchema.properties.sceneThreshold, 'AMV planner can auto-detect cuts from a video');
+  assert.ok(amvTool.inputSchema.properties.palette && amvTool.inputSchema.properties.accentPresets, 'AMV planner exposes palettes and accent cycling');
   const amv = await callProTool('openmotion_pro_plan_amv_sfx', { duration: 1, cuts: [0.5], includeTimeline: true, accentPreset: 'invertImpact',
     audioTimeline: { duration: 1, beats: [0.5], onsets: { low: [{ t: 0.5, strength: 0.9 }], mid: [], high: [] }, sections: [] } });
   assert.equal(amv.schema, 'openmotion.pro-amv-sfx.v1');
   assert.equal(amv.detectedCuts, null);
   assert.ok(amv.cues.cues.some((c: any) => c.file === '@impact' && c.t === 0.5));
   assert.ok(amv.timeline.some((e: any) => e.preset === 'invertImpact'), 'accent preset is passed through to the accent timeline');
+  const synthList = await callProTool('openmotion_pro_synth_sfx', { action: 'list' });
+  assert.equal(synthList.schema, 'openmotion.pro-synth-sfx.v1');
+  assert.ok(synthList.recipes.length >= 16);
+  assert.ok(synthList.recipes.every((r: any) => r.key.startsWith('@synth:') && r.syncAt >= 0 && r.syncAt <= 1 && r.category));
+  const synthDir = mkdtempSync(path.join(tmpdir(), 'om-synth-tool-'));
+  try {
+    const made = await callProTool('openmotion_pro_synth_sfx', { action: 'pack', outDir: synthDir, recipes: ['impact-sub', 'riser'], seed: 3 });
+    assert.equal(made.count, 2);
+    assert.ok(made.files.every((f: any) => existsSync(f.file)));
+    assert.ok(existsSync(path.join(synthDir, 'manifest.json')));
+  } finally { rmSync(synthDir, { recursive: true, force: true }); }
+  const synthPlan = await callProTool('openmotion_pro_plan_amv_sfx', { duration: 1, cuts: [0.5], palette: 'synth' });
+  assert.ok(synthPlan.cues.cues.some((c: any) => c.file === '@synth:whoosh-air'));
   const dir = mkdtempSync(path.join(tmpdir(), 'om-montage-'));
   try {
     const planPath = path.join(dir, 'montage-plan.json');

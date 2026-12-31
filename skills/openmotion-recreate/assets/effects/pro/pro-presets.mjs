@@ -6,6 +6,8 @@ import { EASES, shakeSample, clamp01 } from './pro-math.mjs';
 const wrapBase = { wrapSize: 0.02, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen' };
 const gradeBase = { contrast: 0.3, saturation: 1.06, vignette: 0.25, grain: 0.008 };
 export const CLEAN_STRONG_BEAT_MIN = 0.75;
+/** Transient full-frame effect presets: QA skips their frames (the effect is the look). */
+export const EFFECT_FRAME_PRESETS = Object.freeze(['invertImpact', 'monoImpact']);
 
 /** 0 outside real strong beats; one short snap envelope per chosen beat.
  *  Time is absolute output time, so a styled timeline's overlaps cannot hide a
@@ -44,6 +46,8 @@ export function applyPresetOverrides(options, o = {}) {
   if (o.exposureMul !== undefined) out.exposure = (out.exposure ?? 1) * o.exposureMul;
   if (o.invertMul !== undefined) out.invert = clamp01((out.invert ?? 0) * Number(o.invertMul) || 0);
   if (o.invertAdd !== undefined) out.invert = clamp01((out.invert ?? 0) + (Number(o.invertAdd) || 0));
+  if (o.monoImpactMul !== undefined) out.monoImpact = clamp01((out.monoImpact ?? 0) * Number(o.monoImpactMul) || 0);
+  if (o.monoThresholdAdd !== undefined) out.monoThreshold = Math.max(0.05, Math.min(0.95, (out.monoThreshold ?? 0.48) + (Number(o.monoThresholdAdd) || 0)));
   // A finished master sometimes needs the animated look without any synthetic
   // film grain: grainAdd/grainMul let a timeline switch it off per preset
   // instead of baking noise into clean line art or causing bloom speckle.
@@ -254,6 +258,23 @@ export const PRO_PRESETS = {
       }, overrides);
     },
   },
+  monoImpact: {
+    id: 'monoImpact', title: 'Mono Impact',
+    description: 'Black-and-white thresholded impact frame (manga flash): luminance cut at mid-grey, decays in ~2 frames.',
+    duration: 2.0,
+    evaluate(p, { intensity = 1 } = {}, overrides = {}) {
+      const flash = Math.exp(-p * 12);
+      return applyPresetOverrides({
+        ...gradeBase, ...wrapBase, zoom: 1 + 0.03 * flash, rotate: 0, shakeX: 0, shakeY: 0,
+        chroma: 0.002 + 0.006 * flash, distort: 0, bloomThreshold: 0.62, bloomKnee: 0.2, bloomRadius: 1,
+        bloomIntensity: 0.2 + 0.15 * flash, contrast: 0.32, saturation: 1.06, vignette: 0.2, grain: 0.005,
+        wrapIntensity: 0.45, wrapSize: 0.02, wrapTint: [1, 0.95, 0.86], wrapMode: 'screen',
+        exposure: 1 + 0.08 * flash,
+        monoImpact: clamp01(flash * (0.72 + 0.28 * clamp01(intensity))),
+        monoThreshold: 0.48,
+      }, overrides);
+    },
+  },
   digitalGlitch: {
     id: 'digitalGlitch', title: 'Digital Glitch',
     description: "Subtle scanline & micro-slice glitch: sparse 3-px rows shift <=19 px with soft RGB split, never a brick mosaic.",
@@ -376,10 +397,27 @@ export const PRO_PRESETS = {
       }, overrides);
     },
   },
+  amvSfx: {
+    id: 'amvSfx', title: 'AMV SFX Edit',
+    description: 'Teal-cyan AMV SFX-edit grade: cold LUT, deep contrast, bloom + halation + chroma, punch-in zoom and micro-shake.',
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      const pulse = Math.sin(Math.PI * clamp01(p / 0.9));
+      return applyPresetOverrides({
+        ...gradeBase, ...wrapBase,
+        zoom: 1.035 + 0.02 * pulse, rotate: 0.25 * pulse, shakeX: 0.0015 * pulse, shakeY: 0.001 * pulse,
+        chroma: 0.006 + 0.012 * pulse, distort: -0.02 * pulse,
+        bloomThreshold: 0.6, bloomKnee: 0.22, bloomRadius: 1.2, bloomIntensity: 0.34 + 0.22 * pulse,
+        contrast: 0.36, saturation: 1.14, exposure: 0.97, vignette: 0.3, grain: 0.006, blackLift: 0.0,
+        halation: 0.32, anamorphicStreak: 0.22, sharpenStrength: 0.26, clarity: 0.22, debandStrength: 0.25,
+        colorLutPreset: 'coldSteel', wrapIntensity: 0.5, wrapSize: 0.024, wrapTint: [0.65, 0.95, 1.0], wrapMode: 'screen',
+      }, overrides);
+    },
+  },
 };
 
-export const PRO_STYLES = ['default', 'cyberpunk', 'vhs', 'romantic', 'epic', 'action', 'glitch', 'remaster', 'cleanAnimeEdit'];
-const STYLE_PRESET = { cyberpunk: 'cyberpunkChromatic', vhs: 'vhsRetro', romantic: 'softRomantic', epic: 'epicTrailer', action: 'bassDropShake', glitch: 'digitalGlitch', remaster: 'animeRemaster', cleanAnimeEdit: 'cleanAnimeEdit' };
+export const PRO_STYLES = ['default', 'cyberpunk', 'vhs', 'romantic', 'epic', 'action', 'glitch', 'remaster', 'cleanAnimeEdit', 'amvSfx'];
+const STYLE_PRESET = { cyberpunk: 'cyberpunkChromatic', vhs: 'vhsRetro', romantic: 'softRomantic', epic: 'epicTrailer', action: 'bassDropShake', glitch: 'digitalGlitch', remaster: 'animeRemaster', cleanAnimeEdit: 'cleanAnimeEdit', amvSfx: 'amvSfx' };
 
 /** Apply a style flag: maps every timeline entry to that theme preset (default = unchanged). */
 export function applyStyleToTimeline(timeline, style = 'default') {
@@ -390,7 +428,7 @@ export function applyStyleToTimeline(timeline, style = 'default') {
 
 // flashImpact is a short additive exposure accent: it may overlay any base look
 // (for example a hardImpact snap or a whipZoomIn/Out pair) for its 2–3 frames.
-export const PRESET_PRIORITY = { flashImpact: 8, digitalGlitch: 6, hardImpact: 4, neonAnime: 3, parallax25D: 2, smoothFlow: 1, cyberpunkChromatic: 2, vhsRetro: 1.5, softRomantic: 1.5 };
+export const PRESET_PRIORITY = { flashImpact: 8, invertImpact: 9, monoImpact: 9, digitalGlitch: 6, hardImpact: 4, neonAnime: 3, parallax25D: 2, amvSfx: 2, smoothFlow: 1, cyberpunkChromatic: 2, vhsRetro: 1.5, softRomantic: 1.5 };
 
 /** Resolve the active timeline entry at time t (overlapping entries: highest priority wins). */
 export function resolveTimelineAt(timeline, t, fallback = { preset: 'parallax25D', start: 0, end: 1e9, peak: 0, intensity: 0.5, triggerBand: 'none' }) {

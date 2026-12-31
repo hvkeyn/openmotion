@@ -16,9 +16,10 @@ import { listHelp, readHelp, searchHelp, addHelpNote, HELP_SCHEMA } from './pro-
 import { PRO_PRESETS, PRO_STYLES } from './pro-presets.mjs';
 import { upscaleVideo, UPSCALE_MODEL } from './pro-upscale.mjs';
 import { buildAmvSfxCues, suggestAmvAccents, detectAmvCuts } from './pro-amv.mjs';
+import { generateSfx, generateSfxPack, listSynthRecipes } from './pro-sfx-synth.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-export const PRO_MCP_VERSION = '1.3.0';
+export const PRO_MCP_VERSION = '1.4.0';
 
 export const PRO_MCP_TOOLS = [
   { name: 'openmotion_pro_analyze_media', title: 'OpenMotion Pro Р’В· Analyze Media',
@@ -54,9 +55,10 @@ export const PRO_MCP_TOOLS = [
     description: 'Read a Pro work directory: manifest, QA final report summary, preflight/heal state, timings, matting/velocity/upscale info.',
     inputSchema: { type: 'object', properties: { workDir: { type: 'string' } }, required: ['workDir'] } },
   { name: 'openmotion_pro_render_clip', title: 'OpenMotion Pro · Render Clip',
-    description: 'Render one clip through the full openmotion-pro pipeline (matting, depth, RIFE keyframed ramps, motion blur, presets incl. invertImpact, customBg, midTexture, rim, HUD, echo/trail, SFX cues incl. bundled CC0 bank with ducking envelope + stems, preflight/self-heal, QA incl. temporal cadence). Returns QA summary + timings.',
+    description: 'Render one clip through the full openmotion-pro pipeline (matting, depth, RIFE keyframed ramps, motion blur, presets incl. invertImpact/monoImpact/amvSfx, customBg, midTexture, rim, HUD, echo/trail, SFX cues incl. bundled CC0 bank with ducking envelope + stems, preflight/self-heal, QA incl. temporal cadence). Returns QA summary + timings.',
     inputSchema: { type: 'object', properties: { video: { type: 'string' }, out: { type: 'string' }, audio: { type: 'string' }, sfx: { type: ['object', 'string'], description: 'SFX cue JSON ({ cues: [{ t, file, gainDb?, pan?, trimStart?, duration?, fadeInMs?, fadeOutMs?, pitch?, duckDb?, duckAttackMs?, duckReleaseMs? }] }) or a local path; file may use @whoosh-fast/@impact/@bell/... from the bundled CC0 bank.' }, start: { type: 'number' }, duration: { type: 'number' }, fps: { type: 'number' }, width: { type: 'number' }, style: { type: 'string' }, preset: { type: 'string' }, matting: { enum: ['auto', 'none'] }, velocity: { enum: ['auto', 'off'] }, upscale: { enum: ['auto', 'off'] }, slowmoFactor: { type: 'number' }, motionBlur: { type: 'number', minimum: 0, maximum: 0.8 }, trail: { type: 'number', minimum: 0, maximum: 0.95, description: 'Temporal echo/trail strength (screen blend of the previous composed frame with decay).' }, trailShift: { type: ['array', 'string'], description: 'Echo uv shift [x,y] or "x,y" (-0.2..0.2) for a directional trail.' }, trailGain: { type: 'number', minimum: 0, maximum: 1, description: 'Brightness of the echoed previous frame before the screen blend (default 0.65; lower = subtler trail).' }, sfxStems: { type: 'boolean', description: 'Also write sfx-only and base-ducked stems under workDir/sfx-stems.' }, cadence: { type: 'boolean', description: 'Temporal cadence audit in QA (default true); false skips it.' }, maxHeal: { type: 'number' }, rim: { type: 'number' }, materialGrade: { type: 'string' }, customBg: { type: 'string' }, midTexture: { type: 'string' }, hud: { type: ['object', 'string'] }, timeline: { type: ['object', 'string'] }, velocityTimeline: { type: ['object', 'string'] }, preflight: { type: 'boolean' }, smoothCadence: { type: 'boolean' }, workDir: { type: 'string' }, model: { type: 'string' }, noDedupe: { type: 'boolean' }, noLetterbox: { type: 'boolean' }, losslessFrames: { type: 'boolean' } }, required: ['video', 'out'] } },
-  { name: 'openmotion_pro_plan_amv_sfx', title: 'OpenMotion Pro - Auto AMV SFX', description: 'Plan an AMV sound-design cue sheet from cuts and an audio timeline: beat/low-driven cuts get metal impact + heavy whoosh, plain cuts a fast whoosh, strong low onsets soft impacts, buildup/drop starts a riser, high onsets a bell, every 4th beat a swish. Pass video to auto-detect cuts with FFmpeg scene detection (merged with cuts). Uses bundled CC0 SFX keys and plugs into render_clip.sfx. The cue sheet masters to -14 LUFS by default. Optionally returns a visual accent timeline (base preset + flashImpact or invertImpact after cuts).', inputSchema: { type: 'object', properties: { duration: { type: 'number' }, cuts: { type: 'array', items: { type: 'number' } }, video: { type: 'string', description: 'Video to auto-detect cuts from (FFmpeg scene filter).' }, sceneThreshold: { type: 'number' }, audioTimeline: { type: ['object', 'string'] }, intensity: { type: 'number' }, loudnessTarget: { type: ['number', 'null'], minimum: -31, maximum: -8, description: 'Integrated LUFS target (default -14; null disables loudnorm).' }, includeTimeline: { type: 'boolean' }, basePreset: { type: 'string' }, accentPreset: { type: 'string', description: 'flashImpact (default) or invertImpact (single-frame negative flash).' }, accentWindow: { type: 'number' }, out: { type: 'string' } } } },
+  { name: 'openmotion_pro_synth_sfx', title: 'OpenMotion Pro - Synthesize SFX', description: 'Procedurally synthesize original SFX with no external samples: whoosh-air/whoosh-heavy, slash, sword-draw, metal-clash, impact-sub, punch, sub-drop, riser, reverse-whoosh, braam, black-flash-boom, glitch, sparkle, bell, snap. list returns recipes with category, duration, syncAt (fraction where the transient/peak lands), bpmRange and tags. generate writes one WAV (tune duration/seed/key/peak); pack writes all or selected recipes plus a manifest with sync points. Use generated sounds directly in cue sheets as file "@synth:<recipe>" (generated and cached on demand).', inputSchema: { type: 'object', properties: { action: { enum: ['list', 'generate', 'pack'] }, recipe: { type: 'string' }, recipes: { type: 'array', items: { type: 'string' } }, out: { type: 'string' }, outDir: { type: 'string' }, duration: { type: 'number' }, seed: { type: 'number' }, key: { type: 'number', description: 'Tonal foundation in Hz for impact-sub/punch/sub-drop/braam/bell.' }, peak: { type: 'number' } }, required: ['action'] } },
+  { name: 'openmotion_pro_plan_amv_sfx', title: 'OpenMotion Pro - Auto AMV SFX', description: 'Plan an AMV sound-design cue sheet from cuts and an audio timeline: beat/low-driven cuts get metal impact + heavy whoosh, plain cuts a fast whoosh, strong low onsets soft impacts, buildup/drop starts a riser, high onsets a bell, every 4th beat a swish. Pass video to auto-detect cuts with FFmpeg scene detection (merged with cuts). Uses bundled CC0 SFX keys (palette=bank, default), procedural synth recipes (palette=synth) or a mix (palette=mixed) and plugs into render_clip.sfx; cue starts are aligned to the sync point of each sound. The cue sheet masters to -14 LUFS by default. Optionally returns a visual accent timeline (base preset + flashImpact or invertImpact after cuts).', inputSchema: { type: 'object', properties: { duration: { type: 'number' }, cuts: { type: 'array', items: { type: 'number' } }, video: { type: 'string', description: 'Video to auto-detect cuts from (FFmpeg scene filter).' }, sceneThreshold: { type: 'number' }, audioTimeline: { type: ['object', 'string'] }, intensity: { type: 'number' }, loudnessTarget: { type: ['number', 'null'], minimum: -31, maximum: -8, description: 'Integrated LUFS target (default -14; null disables loudnorm).' }, palette: { enum: ['bank', 'synth', 'mixed'], description: 'bank = sampled CC0 bank (default); synth = procedural @synth recipes; mixed = sampled impacts + synth whooshes/punch/snap.' }, includeTimeline: { type: 'boolean' }, basePreset: { type: 'string' }, accentPreset: { type: 'string', description: 'flashImpact (default), monoImpact (black-white threshold frame) or invertImpact (negative frame).' }, accentPresets: { type: 'array', items: { type: 'string' }, description: 'Cycle several accent presets across cuts, e.g. ["flashImpact","monoImpact"].' }, accentWindow: { type: 'number' }, out: { type: 'string' } } } },
 ];
 
 function loadPlan(args) {
@@ -187,9 +189,11 @@ export async function callProTool(name, args = {}) {
     if (!(duration > 0)) throw new Error('duration, audioTimeline.duration or video is required');
     const intensity = Number.isFinite(Number(args.intensity)) ? Number(args.intensity) : 0.6;
     const loudnessOption = args.loudnessTarget === undefined ? {} : { loudnessTarget: args.loudnessTarget === null ? null : Number(args.loudnessTarget) };
-    const cues = buildAmvSfxCues({ duration, cuts, audioTimeline, intensity, ...loudnessOption });
+    const palette = args.palette || 'bank';
+    const cues = buildAmvSfxCues({ duration, cuts, audioTimeline, intensity, ...loudnessOption, palette });
     const accents = args.includeTimeline
-      ? suggestAmvAccents({ duration, cuts, intensity, basePreset: args.basePreset || 'smoothFlow', accentPreset: args.accentPreset || 'flashImpact', ...(args.accentWindow != null ? { accentWindow: args.accentWindow } : {}) })
+      ? suggestAmvAccents({ duration, cuts, intensity, basePreset: args.basePreset || 'smoothFlow', accentPreset: args.accentPreset || 'flashImpact',
+        ...(Array.isArray(args.accentPresets) ? { accentPresets: args.accentPresets } : {}), ...(args.accentWindow != null ? { accentWindow: args.accentWindow } : {}) })
       : null;
     if (args.out) { const outFile = path.resolve(args.out); mkdirSync(path.dirname(outFile), { recursive: true }); writeFileSync(outFile, JSON.stringify(cues, null, 1)); }
     return { schema: 'openmotion.pro-amv-sfx.v1', detectedCuts: detection?.cuts ?? null, cuts, duration: Number(duration.toFixed(3)), cues,
@@ -213,6 +217,20 @@ export async function callProTool(name, args = {}) {
     const manifestPath = path.join(workDir, 'manifest.json'); const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : null;
     return { schema: 'openmotion.pro-render-clip.v1', out, workDir, manifestPath, accepted: manifest?.heal?.accepted ?? null, qa: manifest?.qa ?? null, timings: manifest?.timings ?? null,
       preflight: manifest?.preflight ?? null, logsTail: String(r.stdout || '').slice(-1600) };
+  }
+  if (name === 'openmotion_pro_synth_sfx') {
+    const action = args.action || 'list';
+    if (action === 'list') return { schema: 'openmotion.pro-synth-sfx.v1', recipes: listSynthRecipes() };
+    if (action === 'generate') {
+      if (!args.recipe || !args.out) throw new Error('recipe and out are required');
+      return { schema: 'openmotion.pro-synth-sfx.v1', ...generateSfx({ recipe: args.recipe, out: path.resolve(args.out),
+        duration: args.duration ?? null, seed: args.seed ?? 1, key: args.key ?? null, peak: args.peak ?? 0.89 }) };
+    }
+    if (action === 'pack') {
+      if (!args.outDir) throw new Error('outDir is required for action=pack');
+      return { schema: 'openmotion.pro-synth-sfx.v1', ...generateSfxPack(args.outDir, { recipes: args.recipes ?? null, seed: args.seed ?? 1 }) };
+    }
+    throw new Error('openmotion_pro_synth_sfx: action must be list, generate or pack');
   }
   throw new Error('Unknown tool: ' + name);
 }

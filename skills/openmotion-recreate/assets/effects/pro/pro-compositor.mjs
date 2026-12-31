@@ -446,10 +446,13 @@ void main() {
 const BLIT_FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D uTex;
-uniform float uInvert;
+uniform float uInvert, uMonoImpact, uMonoThreshold;
 in vec2 vUv; out vec4 outColor;
 void main() {
   vec3 c = texture(uTex, vUv).rgb;
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float m = smoothstep(uMonoThreshold - 0.06, uMonoThreshold + 0.06, l);
+  c = mix(c, vec3(m), clamp(uMonoImpact, 0.0, 1.0));
   outColor = vec4(mix(c, vec3(1.0) - clamp(c, 0.0, 1.0), clamp(uInvert, 0.0, 1.0)), 1.0);
 }`;
 
@@ -630,17 +633,19 @@ export class ProCompositor {
       materialAmount = 0, materialHueCenter = 0.08, materialHueWidth = 0.05, materialSatMin = 0.10, materialValMin = 0.12, materialValMax = 0.95,
       materialTargetHue = 0.42, materialTargetSat = 0.7, materialValueMul = 1.0, materialValueLift = 0.0, materialFlowHue = 0.04, materialFlowFreq = 2.0, materialFlowSkew = 0.5,
       materialFlowSpeed = 0.22, materialGlow = 0.3, materialStream = 0.0, materialMaskInvert = false, materialLiquid = false, materialRootStart = 0.12, materialRootEnd = 0.42, alphaCrisp = 0,
-      invert = 0, trail = 0, trailShift = [0, 0], trailGain = 0.65, frameStep = 0 } = options;
+      invert = 0, monoImpact = 0, monoThreshold = 0.48, trail = 0, trailShift = [0, 0], trailGain = 0.65, frameStep = 0 } = options;
     // Stage 35: temporal echo/trail. The history target holds the previous composed
     // frame; a jump in time (preflight, seeking, re-render of the same frame) starts a
     // fresh history so outputs stay deterministic instead of smearing across seeks.
     const trailAmount = Math.max(0, Math.min(0.95, Number(trail) || 0));
     const trailOn = trailAmount > 0.001;
     const invertAmount = Math.max(0, Math.min(1, Number(invert) || 0));
+    const monoAmount = Math.max(0, Math.min(1, Number(monoImpact) || 0));
+    const monoThresholdValue = Math.max(0.05, Math.min(0.95, Number.isFinite(Number(monoThreshold)) ? Number(monoThreshold) : 0.48));
     // The negative flash is applied in the final blit, after the history target
     // has stored the normal-colour frame, so an impact frame never leaves a
     // negative-coloured echo behind it.
-    const compositeTarget = trailOn || invertAmount > 0.001;
+    const compositeTarget = trailOn || invertAmount > 0.001 || monoAmount > 0.001;
     const trailPrev = this.lastTrailTime;
     const trailReset = trailPrev === null || time <= trailPrev + 1e-5 || (frameStep > 0 && time - trailPrev > frameStep * 1.5);
     const trailApplied = trailOn && !trailReset ? trailAmount : 0;
@@ -761,6 +766,8 @@ export class ProCompositor {
       this.setProgram('blit'); const b = U.blit;
       this.bind(0, this.trailWrite.texture, b.uTex);
       gl.uniform1f(b.uInvert, invertAmount);
+      gl.uniform1f(b.uMonoImpact, monoAmount);
+      gl.uniform1f(b.uMonoThreshold, monoThresholdValue);
       this.draw('blit');
       if (trailOn) {
         const swap = this.trailRead; this.trailRead = this.trailWrite; this.trailWrite = swap;
@@ -775,7 +782,7 @@ export class ProCompositor {
     this.lastFrame = { canvas: { width: w, height: h }, scene: { width: this.scene.w, height: this.scene.h }, final: { width: w, height: h }, maskOnly,
       depth: Boolean(this.hasDepth && this.tex[4]), hud: Boolean(this.hasHud && this.tex[5]), debandStrength: Number(debandStrength),
       trail: { requested: trailAmount, applied: trailApplied, gain: Math.max(0, Math.min(1, Number(trailGain) || 0)), reset: trailOn ? trailReset : null },
-      invert: Math.max(0, Math.min(1, Number(invert) || 0)),
+      invert: invertAmount, mono: { impact: monoAmount, threshold: monoThresholdValue },
       zoomBlur: zoomInfo, radialBlur: Math.max(0, Number(radialBlur) || 0), motionBlur: { requestedShiftPx: Number(motionInfo.rawShiftPx.toFixed(4)), appliedShiftPx: Number(motionInfo.appliedShiftPx.toFixed(4)),
         maxPx: blurBudget, samples } };
   }

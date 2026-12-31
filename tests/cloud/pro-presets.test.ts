@@ -79,9 +79,9 @@ test('style flag maps timeline entries to the themed preset and is validated', (
 });
 
 
-test('expanded library: 24 presets, new shader filters and no over-bright bloom presets', () => {
-  assert.equal(Object.keys(PRO_PRESETS).length, 24);
-  for (const name of ['bassDropShake','whipZoomIn','whipZoomOut','spinTransition','flashImpact','invertImpact','digitalGlitch','darkPhonk','crtDatamosh','epicTrailer','godRaysGlow','dramaticSlowMo','anamorphicFlare','goldenSunset','dreamyAnime','animeRemaster','cleanAnimeEdit']) assert.ok((PRO_PRESETS as any)[name], name);
+test('expanded library: 26 presets, new shader filters and no over-bright bloom presets', () => {
+  assert.equal(Object.keys(PRO_PRESETS).length, 26);
+  for (const name of ['bassDropShake','whipZoomIn','whipZoomOut','spinTransition','flashImpact','invertImpact','monoImpact','amvSfx','digitalGlitch','darkPhonk','crtDatamosh','epicTrailer','godRaysGlow','dramaticSlowMo','anamorphicFlare','goldenSunset','dreamyAnime','animeRemaster','cleanAnimeEdit']) assert.ok((PRO_PRESETS as any)[name], name);
   const fields = ['sharpenStrength','clarity','halation','anamorphicStreak','glitchAmount','rgbSplitDir','zoomBlurStrength','spinBlurAngle','letterboxRatio','colorLutPreset'];
   for (const name of Object.keys(PRO_PRESETS)) {
     const o: any = (PRO_PRESETS as any)[name].evaluate(0.4, { width: 1280, height: 720 });
@@ -94,6 +94,7 @@ test('expanded library: 24 presets, new shader filters and no over-bright bloom 
   assert.ok((PRO_PRESETS.darkPhonk.evaluate(0.4, { width: 1280, height: 720 }) as any).colorLutPreset === 'bleachBypass');
   assert.ok(PRO_STYLES.includes('epic' as any) && PRO_STYLES.includes('action' as any) && PRO_STYLES.includes('glitch' as any) && PRO_STYLES.includes('remaster' as any));
   assert.ok(PRO_STYLES.includes('cleanAnimeEdit' as any));
+  assert.ok(PRO_STYLES.includes('amvSfx' as any), 'AMV SFX style (teal-cyan edit look) is selectable');
 });
 
 test('cleanAnimeEdit: native palette, gentle grade, rim/wrap/bloom, and snap zoom + micro-shake only on strong beats', () => {

@@ -27,13 +27,40 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SFX_CUE_SCHEMA } from './pro-sfx.mjs';
+import { SFX_CUE_SCHEMA, listSfxLibrary } from './pro-sfx.mjs';
 import { detectScenes } from './pro-montage.mjs';
 
 export const AMV_PLAN_SCHEMA = 'openmotion.amv-auto.v1';
 export const AMV_CUTS_SCHEMA = 'openmotion.amv-cuts.v1';
 const round = (v, n = 3) => Number(Number(v).toFixed(n));
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+/** Sound palettes: which key fills each AMV role. 'mixed' pairs the sampled
+ *  metal impact with a synthesized heavy whoosh, etc. Synth keys are generated
+ *  on demand by pro-sfx-synth (`@synth:<recipe>`). */
+export const SFX_PALETTES = Object.freeze({
+  bank: { impactCut: '@impact', whooshHeavy: '@whoosh-heavy', whooshFast: '@whoosh-fast', lowImpact: '@impact',
+    riser: '@cymbal-rise', bell: '@bell', swish: '@swish' },
+  synth: { impactCut: '@synth:impact-sub', whooshHeavy: '@synth:whoosh-heavy', whooshFast: '@synth:whoosh-air', lowImpact: '@synth:punch',
+    riser: '@synth:riser', bell: '@synth:bell', swish: '@synth:snap' },
+  mixed: { impactCut: '@impact', whooshHeavy: '@synth:whoosh-heavy', whooshFast: '@whoosh-fast', lowImpact: '@synth:punch',
+    riser: '@cymbal-rise', bell: '@bell', swish: '@synth:snap' },
+});
+let sfxMetaCache = null;
+function sfxMeta(key) {
+  if (!sfxMetaCache) sfxMetaCache = new Map(listSfxLibrary({ includeSynth: true }).map(e => [e.key, e]));
+  return sfxMetaCache.get(key) ?? null;
+}
+
+/** Cue start time that places a sound's sync point (transient/peak, `syncAt`
+ *  from its metadata) on `target`. Unknown sounds just start on the target. */
+export function cueStartForSync(key, target, { clipDuration = null, duration = null } = {}) {
+  const meta = sfxMeta(key);
+  const dur = Number(clipDuration ?? duration ?? meta?.duration ?? 0);
+  const sync = Number(meta?.syncAt);
+  if (!Number.isFinite(sync) || !(dur > 0)) return Number(target);
+  return round(Number(target) - sync * dur);
+}
 
 /** Detect scene cuts for AMV planning (FFmpeg `select=gt(scene,threshold)`). */
 export function detectAmvCuts({ video, threshold = 0.28, ffmpeg = undefined, duration = null } = {}) {
@@ -81,9 +108,12 @@ function collectLowEvents(audioTimeline, duration) {
 }
 
 /** Build a deterministic AMV SFX cue sheet. Returns an openmotion.sfx-cues.v1 object. */
-export function buildAmvSfxCues({ duration, cuts = [], audioTimeline = null, intensity = 0.6, seed = 1, loudnessTarget = -14 } = {}) {
+export function buildAmvSfxCues({ duration, cuts = [], audioTimeline = null, intensity = 0.6, seed = 1, loudnessTarget = -14, palette = 'bank' } = {}) {
   const dur = Number(duration ?? audioTimeline?.duration);
   if (!Number.isFinite(dur) || dur <= 0) throw new Error('pro-amv: duration must be > 0');
+  if (!SFX_PALETTES[palette]) throw new Error('pro-amv: palette must be bank, synth or mixed');
+  const pal = SFX_PALETTES[palette];
+  const synthPalette = palette === 'synth';
   const inten = clamp(Number.isFinite(Number(intensity)) ? Number(intensity) : 0.6, 0, 1);
   const gain = base => Math.round((base + (inten - 0.6) * 4) * 2) / 2; // -0.6 -> -2.4 dB, 1.0 -> +1.6 dB
   const cutList = [...new Set((Array.isArray(cuts) ? cuts : []).map(toTime).filter(t => Number.isFinite(t) && t >= 0.02 && t <= dur - 0.02).map(t => round(t)))].sort((a, b) => a - b);
@@ -107,10 +137,12 @@ export function buildAmvSfxCues({ duration, cuts = [], audioTimeline = null, int
   for (const cut of cutList) {
     const hit = lowEvents.some(e => Math.abs(e.t - cut) <= 0.10 && e.strength >= strengthThreshold) || beats.some(b => Math.abs(b - cut) <= 0.055);
     if (hit) {
-      add({ t: cut, file: '@impact', gainDb: gain(-6), duckDb: -4, clipDuration: 0.2, name: 'cut-impact', reason: 'cut-on-beat' });
-      add({ t: cut - 0.05, file: '@whoosh-heavy', gainDb: gain(-8), fadeInMs: 10, fadeOutMs: 130, name: 'cut-whoosh-heavy', reason: 'cut-on-beat' });
+      add({ t: cueStartForSync(pal.impactCut, cut), file: pal.impactCut, gainDb: gain(-6), duckDb: -4,
+        clipDuration: synthPalette ? 0.55 : 0.2, name: 'cut-impact', reason: 'cut-on-beat' });
+      add({ t: cueStartForSync(pal.whooshHeavy, cut), file: pal.whooshHeavy, gainDb: gain(-8), fadeInMs: 10, fadeOutMs: 130,
+        name: 'cut-whoosh-heavy', reason: 'cut-on-beat' });
     } else {
-      add({ t: cut - 0.06, file: '@whoosh-fast', gainDb: gain(-8), fadeOutMs: 110, name: 'cut-whoosh', reason: 'cut' });
+      add({ t: cueStartForSync(pal.whooshFast, cut), file: pal.whooshFast, gainDb: gain(-8), fadeOutMs: 110, name: 'cut-whoosh', reason: 'cut' });
     }
   }
   // 2) Risers into buildup/drop section starts.
@@ -118,9 +150,13 @@ export function buildAmvSfxCues({ duration, cuts = [], audioTimeline = null, int
     if (!['buildup', 'drop'].includes(sec?.type)) continue;
     const b = toTime(sec.start);
     if (!Number.isFinite(b) || b < 0.5 || b > dur - 0.08) continue;
-    const t = Math.max(0, b - 0.55);
-    if (nearCue(t, 0.3) || cues.some(c => Math.abs(c.t - b) < 0.35 && c.file === '@cymbal-rise')) continue;
-    add({ t, file: '@cymbal-rise', gainDb: gain(-9), clipDuration: Math.min(0.58, b), fadeInMs: 40, fadeOutMs: 120, name: 'riser-into-' + sec.type, reason: 'section' + sec.type });
+    const riserTotal = Number(sfxMeta(pal.riser)?.duration) || 1.9;
+    const riserClip = round(Math.min(0.58, b));
+    const t = round(Math.max(0, b - riserClip));
+    const riserTrim = round(Math.max(0, riserTotal - riserClip));
+    if (nearCue(t, 0.3) || cues.some(c => Math.abs(c.t - b) < 0.35 && String(c.name).startsWith('riser-'))) continue;
+    add({ t, file: pal.riser, gainDb: gain(-9), trimStart: riserTrim, clipDuration: riserClip, fadeInMs: 30, fadeOutMs: 100,
+      name: 'riser-into-' + sec.type, reason: 'section' + sec.type });
   }
   // 3) Strong low accents away from cuts (spaced by intensity).
   const minGap = clamp(0.7 - 0.3 * inten, 0.32, 0.8);
@@ -132,7 +168,8 @@ export function buildAmvSfxCues({ duration, cuts = [], audioTimeline = null, int
     if (e.t < 0.08 || e.t > dur - 0.05) continue;
     if (cutList.some(c => Math.abs(c - e.t) <= 0.12)) continue;
     if (cues.some(c => c.file === '@impact' && Math.abs(c.t - e.t) < minGap)) continue;
-    add({ t: e.t, file: '@impact', gainDb: gain(-10), duckDb: -3, clipDuration: 0.18, name: 'low-impact', reason: e.source });
+    add({ t: cueStartForSync(pal.lowImpact, e.t), file: pal.lowImpact, gainDb: gain(-10), duckDb: -3,
+      clipDuration: synthPalette ? 0.4 : 0.18, name: 'low-impact', reason: e.source });
     lowCount++;
   }
   // 4) Bell shimmer on the strongest high onsets (at most one per ~1.2 s).
@@ -142,7 +179,7 @@ export function buildAmvSfxCues({ duration, cuts = [], audioTimeline = null, int
     if (highCount >= maxHigh) break;
     if (h.strength < strengthThreshold) continue;
     if (cues.some(c => c.file === '@bell' && Math.abs(c.t - h.t) < 1.0)) continue;
-    add({ t: h.t, file: '@bell', gainDb: gain(-13), fadeOutMs: 150, name: 'high-shimmer', reason: 'high-onset' });
+    add({ t: cueStartForSync(pal.bell, h.t), file: pal.bell, gainDb: gain(-13), fadeOutMs: 150, name: 'high-shimmer', reason: 'high-onset' });
     highCount++;
   }
   // 5) Subtle swish every 4th beat on longer clips.
@@ -151,7 +188,7 @@ export function buildAmvSfxCues({ duration, cuts = [], audioTimeline = null, int
       const b = beats[i];
       if (b < 0.08 || b > dur - 0.08) continue;
       if (nearCue(b, 0.12)) continue;
-      add({ t: b, file: '@swish', gainDb: gain(-16), name: 'beat-swish', reason: 'beat' });
+      add({ t: cueStartForSync(pal.swish, b), file: pal.swish, gainDb: gain(-16), name: 'beat-swish', reason: 'beat' });
       if (cues.filter(c => c.file === '@swish').length >= 4) break;
     }
   }
@@ -161,14 +198,16 @@ export function buildAmvSfxCues({ duration, cuts = [], audioTimeline = null, int
     byFile: Object.fromEntries([...new Set(cues.map(c => c.file))].sort().map(f => [f, cues.filter(c => c.file === f).length])),
   };
   const hasLoudness = loudnessTarget !== null && loudnessTarget !== undefined && loudnessTarget !== '' && Number.isFinite(Number(loudnessTarget));
-  return { schema: SFX_CUE_SCHEMA, generator: 'pro-amv/1', seed, duration: round(dur), intensity: inten,
+  return { schema: SFX_CUE_SCHEMA, generator: 'pro-amv/2', seed, duration: round(dur), intensity: inten, palette,
     ...(hasLoudness ? { loudnessTarget: Math.max(-31, Math.min(-8, Number(loudnessTarget))) } : {}), cues, stats };
 }
 
-/** Non-overlapping visual accent timeline: base preset plus a short accent after each cut. */
-export function suggestAmvAccents({ duration, cuts = [], intensity = 0.6, basePreset = 'smoothFlow', accentPreset = 'flashImpact', accentWindow = 0.12 } = {}) {
+/** Non-overlapping visual accent timeline: base preset plus a short accent after each cut.
+ *  `accentPresets` cycles several accents (e.g. ['flashImpact','monoImpact']) across cuts. */
+export function suggestAmvAccents({ duration, cuts = [], intensity = 0.6, basePreset = 'smoothFlow', accentPreset = 'flashImpact', accentPresets = null, accentWindow = 0.12 } = {}) {
   const dur = Number(duration);
   if (!Number.isFinite(dur) || dur <= 0) throw new Error('pro-amv: duration must be > 0');
+  const accentList = Array.isArray(accentPresets) && accentPresets.length ? accentPresets.map(String) : [accentPreset];
   const inten = clamp(Number(intensity) || 0.6, 0, 1);
   const cutList = [...new Set((Array.isArray(cuts) ? cuts : []).map(toTime).filter(t => Number.isFinite(t) && t > 0.12 && t < dur - 0.08).map(t => round(t)))].sort((a, b) => a - b);
   const timeline = [];
@@ -179,12 +218,14 @@ export function suggestAmvAccents({ duration, cuts = [], intensity = 0.6, basePr
     timeline.push({ preset, start: s, end: e, peak: p, intensity: intensityValue, triggerBand: 'low' });
   };
   let cursor = 0;
-  const invertAccent = accentPreset === 'invertImpact';
+  let cutIndex = 0;
   for (const cut of cutList) {
-    // invertImpact is a single-frame negative flash at the cut itself, so the
-    // segment starts exactly on the cut (p=0 on the cut frame); other accents
-    // (flashImpact) may lead the cut by 20 ms.
-    const accentStart = Math.max(cursor, cut - (invertAccent ? 0 : 0.02));
+    const accentName = accentList[cutIndex % accentList.length]; cutIndex++;
+    // invertImpact/monoImpact are single-frame flashes at the cut itself, so the
+    // segment starts exactly on the cut (p=0 on the cut frame); flashImpact may
+    // lead the cut by 20 ms.
+    const startsOnCut = accentName === 'invertImpact' || accentName === 'monoImpact';
+    const accentStart = Math.max(cursor, cut - (startsOnCut ? 0 : 0.02));
     const accentEnd = Math.min(dur, cut + clamp(Number(accentWindow) || 0.12, 0.04, 0.6));
     if (accentStart > cursor + 0.04) {
       // keep base in chunks of at most 0.9 s so its ease/zoom restarts don't drift too far
@@ -195,7 +236,7 @@ export function suggestAmvAccents({ duration, cuts = [], intensity = 0.6, basePr
         s = e;
       }
     }
-    push(accentPreset, accentStart, accentEnd, cut, round(0.45 + 0.3 * inten));
+    push(accentName, accentStart, accentEnd, cut, round(0.45 + 0.3 * inten));
     cursor = accentEnd;
   }
   if (cursor < dur - 0.001) {
@@ -206,7 +247,8 @@ export function suggestAmvAccents({ duration, cuts = [], intensity = 0.6, basePr
       s = e;
     }
   }
-  return { schema: 'openmotion.amv-accents.v1', generator: 'pro-amv/1', duration: round(dur), basePreset, accentPreset,
+  return { schema: 'openmotion.amv-accents.v1', generator: 'pro-amv/2', duration: round(dur), basePreset,
+    accentPreset: accentList[0], accentPresets: accentList,
     timeline, stats: { cuts: cutList.length, segments: timeline.length } };
 }
 
@@ -224,8 +266,8 @@ async function main() {
   const argv = process.argv.slice(2), value = n => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined; };
   const cmd = argv[0];
   if (!cmd || argv.includes('--help') || !['cues', 'plan'].includes(cmd)) {
-    console.log('Usage: node pro-amv.mjs cues --audio-timeline <t.json> [--video clip.mp4] [--cuts "0.5,1.2"] [--duration s] [--intensity .6] --out cues.json');
-    console.log('       node pro-amv.mjs plan --audio-timeline <t.json> [--video clip.mp4] [--cuts "0.5,1.2"] [--duration s] [--accent-preset flashImpact|invertImpact] --out-dir dir');
+    console.log('Usage: node pro-amv.mjs cues --audio-timeline <t.json> [--video clip.mp4] [--cuts "0.5,1.2"] [--duration s] [--intensity .6] [--palette bank|synth|mixed] --out cues.json');
+    console.log('       node pro-amv.mjs plan --audio-timeline <t.json> [--video clip.mp4] [--cuts "0.5,1.2"] [--duration s] [--palette bank|synth|mixed] [--accent-preset flashImpact|invertImpact|monoImpact] [--accent-presets "flashImpact,monoImpact"] [--base-preset amvSfx] --out-dir dir');
     return;
   }
   const audioTimeline = loadTimeline(value('--audio-timeline'));
@@ -239,12 +281,13 @@ async function main() {
   const duration = Number(value('--duration') || audioTimeline?.duration || detected?.duration || 0);
   if (!(duration > 0)) throw new Error('duration is required: pass --duration, --audio-timeline or --video');
   const intensity = Number(value('--intensity') || 0.6);
+  const palette = value('--palette') || 'bank';
   const loudnessRaw = value('--loudness-target');
   const loudnessOption = loudnessRaw === undefined ? {} : { loudnessTarget: loudnessRaw === 'none' ? null : Number(loudnessRaw) };
   if (cmd === 'cues') {
     const out = value('--out');
     if (!out) throw new Error('--out is required');
-    const result = buildAmvSfxCues({ duration, cuts, audioTimeline, intensity, ...loudnessOption });
+    const result = buildAmvSfxCues({ duration, cuts, audioTimeline, intensity, ...loudnessOption, palette });
     writeFileSync(path.resolve(out), JSON.stringify(result, null, 1));
     console.log(JSON.stringify({ schema: result.schema, out: path.resolve(out), ...result.stats,
       ...(detected ? { detectedCuts: detected.cuts } : {}) }));
@@ -252,10 +295,11 @@ async function main() {
     const dir = value('--out-dir');
     if (!dir) throw new Error('--out-dir is required');
     mkdirSync(path.resolve(dir), { recursive: true });
-    const cues = buildAmvSfxCues({ duration, cuts, audioTimeline, intensity, ...loudnessOption });
+    const cues = buildAmvSfxCues({ duration, cuts, audioTimeline, intensity, ...loudnessOption, palette });
     const accents = suggestAmvAccents({ duration, cuts, intensity,
       ...(value('--base-preset') ? { basePreset: value('--base-preset') } : {}),
       ...(value('--accent-preset') ? { accentPreset: value('--accent-preset') } : {}),
+      ...(value('--accent-presets') ? { accentPresets: value('--accent-presets').split(',').map(s => s.trim()).filter(Boolean) } : {}),
       ...(value('--accent-window') ? { accentWindow: Number(value('--accent-window')) } : {}) });
     writeFileSync(path.join(path.resolve(dir), 'sfx-cues.json'), JSON.stringify(cues, null, 1));
     writeFileSync(path.join(path.resolve(dir), 'timeline.json'), JSON.stringify(accents.timeline, null, 1));

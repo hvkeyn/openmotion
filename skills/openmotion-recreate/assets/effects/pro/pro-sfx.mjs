@@ -35,6 +35,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveSynthKey, listSynthRecipes } from './pro-sfx-synth.mjs';
 
 export const SFX_CUE_SCHEMA = 'openmotion.sfx-cues.v1';
 export const SFX_LIBRARY_MANIFEST_SCHEMA = 'openmotion.sfx-library-manifest.v1';
@@ -70,23 +71,25 @@ export function readSfxManifest() {
   } catch { return {}; }
 }
 
-/** All bundled entries with metadata + availability. */
-export function listSfxLibrary() {
+/** All bundled entries with metadata + availability. includeSynth also lists
+ *  procedural recipes referenced as `@synth:<recipe>` (generated on demand). */
+export function listSfxLibrary({ includeSynth = false } = {}) {
   const meta = readSfxManifest();
-  return Object.entries(SFX_LIBRARY).map(([key, file]) => {
+  const bank = Object.entries(SFX_LIBRARY).map(([key, file]) => {
     const m = meta[key] ?? {};
     return { key, file, category: 'misc', description: '', tags: [], energy: null, duration: null, bpmRange: null,
       ...m, key, file, available: existsSync(path.join(SFX_LIBRARY_DIR, file)) };
   });
+  return includeSynth ? [...bank, ...listSynthRecipes()] : bank;
 }
 
 /** Filter the bank by category / music tempo / max length / tag / free-text query.
  *  bpm matches when the music tempo lies inside the sound's bpmRange (null range = any). */
-export function findSfxLibrary({ category = null, bpm = null, maxDuration = null, tag = null, query = null } = {}) {
+export function findSfxLibrary({ category = null, bpm = null, maxDuration = null, tag = null, query = null, includeSynth = false } = {}) {
   const cats = category == null ? null : (Array.isArray(category) ? category : [category]);
   const q = query ? String(query).toLowerCase() : null;
   const tempo = Number.isFinite(Number(bpm)) && bpm != null ? Number(bpm) : null;
-  return listSfxLibrary().filter(item => {
+  return listSfxLibrary({ includeSynth }).filter(item => {
     if (cats && !cats.includes(item.category)) return false;
     if (tempo !== null && Array.isArray(item.bpmRange) && item.bpmRange.length === 2) {
       if (tempo < Number(item.bpmRange[0]) || tempo > Number(item.bpmRange[1])) return false;
@@ -101,6 +104,7 @@ export function findSfxLibrary({ category = null, bpm = null, maxDuration = null
 /** Resolve a cue file reference: `@library-key` or a local path (relative to baseDir). */
 export function resolveSfxFile(file, baseDir = process.cwd()) {
   if (typeof file !== 'string' || !file) return null;
+  if (file.startsWith('@synth:')) return resolveSynthKey(file);
   if (file.startsWith('@')) {
     const mapped = SFX_LIBRARY[file];
     if (!mapped) return null;
@@ -125,7 +129,7 @@ export function readSfxCues(cuePath, { duration = null } = {}) {
     if (total > 0 && t >= total) { errors.push(`cue ${i}: t=${t} is outside duration ${total}`); continue; }
     if (typeof c.file !== 'string' || !c.file) { errors.push(`cue ${i}: file is required`); continue; }
     const file = resolveSfxFile(c.file, base);
-    if (!file) { errors.push(`cue ${i}: unknown SFX library key ${c.file} (available: ${Object.keys(SFX_LIBRARY).join(', ')})`); continue; }
+    if (!file) { errors.push(`cue ${i}: unknown SFX library key ${c.file} (available bank keys: ${Object.keys(SFX_LIBRARY).join(', ')}; synth: @synth:<recipe>)`); continue; }
     if (!existsSync(file)) { errors.push(`cue ${i}: file not found: ${file}`); continue; }
     const clamp = (v, lo, hi, dflt) => Number.isFinite(Number(v)) ? Math.max(lo, Math.min(hi, Number(v))) : dflt;
     const gainDb = clamp(c.gainDb, -60, 24, 0);

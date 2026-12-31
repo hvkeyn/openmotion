@@ -46,7 +46,25 @@ Cue JSON (paths relative to the cue file, or `@key` from the bundled CC0 bank):
 | `duckAttackMs`, `duckReleaseMs` | smooth ducking envelope (0.5..2000 / 0.5..5000 ms; defaults 20 / 90) |
 
 **Bundled CC0 bank (15 sounds):** `@whoosh-heavy`, `@whoosh-fast`, `@whoosh-soft`, `@swish`, `@cymbal-rise`, `@glass`, `@bell`, `@glitch`, `@impact`, `@punch`, `@thud`, `@snap`, `@blade`, `@shutter`, `@drop`.
-`sfx/manifest.json` stores category, duration (s), `bpmRange` (best-fitting music tempo), energy (1-5), tags and description per key; `listSfxLibrary()` and `findSfxLibrary({category, bpm, maxDuration, tag, query})` in `pro-sfx.mjs` expose it. `sfx/CREDITS.md` keeps provenance.
+`sfx/manifest.json` stores category, duration (s), `syncAt` (fraction of the duration where the main transient/peak lands, measured from the waveform), `bpmRange` (best-fitting music tempo), energy (1-5), tags and description per key; `listSfxLibrary({includeSynth})` and `findSfxLibrary({category, bpm, maxDuration, tag, query, includeSynth})` in `pro-sfx.mjs` expose it. `sfx/CREDITS.md` keeps provenance.
+
+**Procedural palette (16 recipes, no download):** `pro-sfx-synth.mjs` synthesizes original sounds from math:
+`whoosh-air`, `whoosh-heavy`, `slash`, `sword-draw`, `metal-clash`, `impact-sub`, `punch`, `sub-drop`, `riser`,
+`reverse-whoosh`, `braam`, `black-flash-boom`, `glitch`, `sparkle`, `bell`, `snap`. Each recipe carries category,
+duration, `syncAt`, energy, tags and bpmRange. Use a generated sound directly in a cue sheet as
+`file: "@synth:<recipe>"` (optionally `?duration=0.8&seed=3&key=44&peak=0.8`); it is generated and cached on demand.
+`listSfxLibrary({includeSynth:true})` lists them as `@synth:...` keys.
+
+```powershell
+node .../pro-sfx-synth.mjs --list                       # metadata for all recipes
+node .../pro-sfx-synth.mjs --recipe impact-sub --out hit.wav --duration 1.2 --key 50 --seed 2
+node .../pro-sfx-synth.mjs --pack sfx-synth             # all WAVs + manifest.json with sync points
+```
+MCP: `openmotion_pro_synth_sfx({action:"list"|"generate"|"pack", recipe, out, outDir, duration, seed, key, peak})`.
+The recipes follow measured motion-design targets: whoosh = band-swept noise with accelerating rise and faster fall,
+impact = transient (>1 kHz noise) + body + pitch-dropping sub, riser = exponential tone/noise sweep that ends hard on
+the cut, sub-drop = 38-46 Hz sine with 2nd/3rd harmonics for phone speakers, braam = detuned saw stack with a brass
+filter blip. Tune `key` to the music's key for tonal/sub sounds.
 
 - `openmotion-pro --sfx cues.json` keeps the original audio for analysis/RIFE, mixes SFX over it (or over silence), muxes the result and records `manifest.sfx`. The cue file's `loudnessTarget` is applied; the auto planner writes `-14` by default.
 - Standalone: `node pro-sfx.mjs --cues cues.json [--base base.wav] --out mix.wav [--duration s] [--loudness -14] [--stem-dir dir]`.
@@ -98,7 +116,20 @@ Every Pro render (unless `--no-cadence` / `cadence:false`) decodes the final vid
 
 1. `openmotion_pro_analyze_media` (or `pro-audio.mjs`) -> audio timeline; or let the planner detect cuts from `video`.
 2. `openmotion_pro_plan_amv_sfx` (optional `video`/`audioTimeline`) -> `sfx-cues.json` (+ optional accent timeline; try `accentPreset:"invertImpact"`).
+   `palette:"synth"` switches to procedural sounds, `palette:"mixed"` keeps the sampled metal impact and synthesizes
+   whooshes/punch/snap. Cue start times are computed from each sound's `syncAt`, so the transient/peak lands on the cut.
 3. For slow-motion shots supply `speedKeyframes` in the velocity timeline and pick `--motion-blur` (try 0.2).
 4. Add an echo pass only where it helps: `--trail 0.2 --trail-gain 0.65`, optional directional `--trail-shift`. Try stems (`--sfx-stems`) when you plan a remix.
 5. `openmotion_pro_render_clip({video, audio, timeline, velocityTimeline, sfx, velocity:"auto", motionBlur:0.2, trail:0.2, sfxStems:true, ...})`.
 6. Inspect `manifest.sfx` (cues, loudnessTarget, stems), `manifest.velocity.motionBlur`, `manifest.qa.cadence`, and the `PRO CADENCE` line. The cadence audit catches duplicated/hold frames without a manual MAE script.
+
+## 7. Reference-inspired AMV SFX style (`amvSfx` look + `monoImpact` frames)
+
+- `--style amvSfx` / preset `amvSfx`: teal-cyan cold LUT (`coldSteel`), deeper contrast, bloom + halation +
+  anamorphic streak, stronger chroma, punch-in zoom and micro-shake. Reference analysis and mapping: `amv-style` help topic.
+- `monoImpact` preset: black-and-white thresholded impact frame (luminance cut at 0.48, decays in ~2 frames);
+  `invertImpact` is the negative flash. Both are "effect frames": QA skips them and records `effectExempt`.
+- `suggestAmvAccents({accentPresets:["flashImpact","monoImpact"]})` cycles accents across cuts; `monoImpact`
+  and `invertImpact` start exactly on the cut, `flashImpact` leads by 20 ms.
+- Combined with A/B impact frames, speed keyframes, the 15-sound bank + 16 synth recipes, ducking and stems this
+  reproduces the "anime SFX edit" recipe: fast cuts on hits, cold grade, white flash, B/W impact frame, sub hit.

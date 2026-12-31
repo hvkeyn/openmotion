@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { readSfxCues, buildSfxFfmpegArgs, resolveSfxFile, listSfxLibrary, findSfxLibrary, SFX_CUE_SCHEMA, SFX_LIBRARY } from '../../skills/openmotion-recreate/assets/effects/pro/pro-sfx.mjs';
@@ -175,5 +175,32 @@ test('readSfxCues clamps duck attack/release controls', () => {
     const parsed = readSfxCues(path.join(dir, 'cues.json'));
     assert.equal(parsed.cues[0].duckAttackMs, 2000);
     assert.equal(parsed.cues[0].duckReleaseMs, 0.5);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('synth recipes integrate with the library, search and @synth cue keys', () => {
+  const all = listSfxLibrary({ includeSynth: true });
+  assert.ok(all.length >= 31, '15 sampled + 16 synthesized entries');
+  const synth = all.filter(x => x.key.startsWith('@synth:'));
+  assert.ok(synth.length >= 16);
+  assert.ok(synth.every(x => x.available && x.category && x.tags.length > 0 && Array.isArray(x.bpmRange)));
+  assert.ok(findSfxLibrary({ includeSynth: true, category: 'riser' }).some(x => x.key === '@synth:riser'));
+  assert.ok(findSfxLibrary({ includeSynth: false, category: 'riser' }).every(x => !x.key.startsWith('@synth:')));
+  assert.ok(listSfxLibrary().every(x => Number(x.syncAt) >= 0 && Number(x.syncAt) <= 1), 'sampled bank exposes measured sync points');
+  const file = resolveSfxFile('@synth:snap', process.cwd());
+  assert.ok(file && file.endsWith('.wav') && existsSync(file));
+  const variant = resolveSfxFile('@synth:whoosh-air?duration=0.3&seed=7', process.cwd());
+  assert.ok(variant && variant.endsWith('.wav') && existsSync(variant));
+  assert.equal(resolveSfxFile('@synth:nope', process.cwd()), null);
+  const dir = mkdtempSync(path.join(tmpdir(), 'om-sfx-synth-cue-'));
+  try {
+    writeFileSync(path.join(dir, 'cues.json'), JSON.stringify({ duration: 0.5, cues: [
+      { t: 0.1, file: '@synth:snap' },
+      { t: 0.2, file: '@synth:impact-sub?duration=0.8' },
+    ] }));
+    const parsed = readSfxCues(path.join(dir, 'cues.json'));
+    assert.equal(parsed.errors.length, 0);
+    assert.equal(parsed.cues.length, 2);
+    assert.ok(parsed.cues.every(c => existsSync(c.file) && c.file.endsWith('.wav')));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

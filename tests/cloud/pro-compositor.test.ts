@@ -130,9 +130,16 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
       comp8.render({ ...base, time: 0, invert: 1, trail: 0.6, trailGain: 1, frameStep: 1 / 30 }); rd = readPixels(); const invertWithTrail = rd(10, 10);
       comp8.setTexture(0, black); comp8.setTexture(1, black);
       comp8.render({ ...base, time: 1 / 30, trail: 0.6, trailGain: 1, frameStep: 1 / 30 }); rd = readPixels(); const trailAfterInvert = rd(10, 10);
+      // Stage 36: monoImpact thresholds the displayed frame, while the trail history keeps normal colours.
+      const comp9 = new ProCompositor(canvas); comp9.setTexture(0, bg); comp9.setTexture(1, bg);
+      comp9.render({ ...base, time: 0, monoImpact: 1, monoThreshold: 0.5, trail: 0.6, trailGain: 1, frameStep: 1 / 30 }); rd = readPixels();
+      const monoTL = rd(10, 10), monoTR = rd(W - 10, 10), monoBL = rd(10, H - 10), monoBR = rd(W - 10, H - 10);
+      comp9.setTexture(0, black); comp9.setTexture(1, black);
+      comp9.render({ ...base, time: 1 / 30, trail: 0.6, trailGain: 1, frameStep: 1 / 30 }); rd = readPixels(); const trailAfterMono = rd(10, 10);
       return { plain, wrapped, withMid, patternPlain, patternSharp, patternLut, flareBase, flareHalation, flareStreak, zoomCap, motionCap, motionFg,
         maskOnlyLast, maskOnlyInterior, maskOnlyHazePlain, maskOnlyHazeGuarded, debandLast, depthLast, hudLast, hudTopLeft, hudCenter,
-        invertTopLeft, afterInvertTopLeft, trailFirst, trailSecond, trailSecondFrame, trailJump, invertWithTrail, trailAfterInvert };
+        invertTopLeft, afterInvertTopLeft, trailFirst, trailSecond, trailSecondFrame, trailJump, invertWithTrail, trailAfterInvert,
+        monoTL, monoTR, monoBL, monoBR, trailAfterMono };
     });
 
     // 1) Orientation: the DOM top-left quadrant of the source must stay top-left after the WebGL pass.
@@ -192,6 +199,12 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
     assert.ok(result.trailJump[0] < 20, 'a time jump resets the trail history: ' + result.trailJump);
     assert.ok(result.invertWithTrail[0] < 70 && result.invertWithTrail[1] > 190 && result.invertWithTrail[2] > 190, 'an invert frame still displays inverted: ' + result.invertWithTrail);
     assert.ok(result.trailAfterInvert[0] > 100 && result.trailAfterInvert[1] < 70, 'trail history stores the normal frame, not the inverted one: ' + result.trailAfterInvert);
+    // 12) Stage 36: monoImpact threshold at 0.5 -> red/green/blue become black, white stays white; trail history stays normal.
+    const dark = (p: number[]) => p[0] < 25 && p[1] < 25 && p[2] < 25;
+    assert.ok(dark(result.monoTL) && dark(result.monoBL), 'dark-luma quadrants become black: ' + result.monoTL + ' ' + result.monoBL);
+    assert.ok(result.monoTR[0] > 200 && result.monoTR[1] > 200 && result.monoTR[2] > 200, 'green luma becomes white: ' + result.monoTR);
+    assert.ok(result.monoBR[0] > 200 && result.monoBR[1] > 200 && result.monoBR[2] > 200, 'white stays white: ' + result.monoBR);
+    assert.ok(result.trailAfterMono[0] > 100 && result.trailAfterMono[1] < 70, 'trail after monoImpact keeps the normal red frame: ' + result.trailAfterMono);
   } finally {
     if (browser) await browser.close();
     await new Promise<void>(resolve => server.close(() => resolve()));

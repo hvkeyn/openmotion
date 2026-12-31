@@ -15,7 +15,7 @@ import { mixSfx, readSfxCues } from './pro-sfx.mjs';
 import { auditFrames, selectPreflightTimes, analyzeVideoCadence, CADENCE_SCHEMA } from './pro-qa.mjs';
 import { healPresetOverrides, renderWithSelfHealing } from './pro-healer.mjs';
 import { preflightAudit } from './pro-preflight.mjs';
-import { resolveTimelineAt, applyStyleToTimeline, PRO_STYLES, PRO_PRESETS, applyDofGate, DOF_MASK_ALPHA_MAX, DOF_MASK_BOUNDARY_MIN } from './pro-presets.mjs';
+import { resolveTimelineAt, applyStyleToTimeline, PRO_STYLES, PRO_PRESETS, applyDofGate, DOF_MASK_ALPHA_MAX, DOF_MASK_BOUNDARY_MIN, EFFECT_FRAME_PRESETS } from './pro-presets.mjs';
 import { retimeWithRife, rifeCacheSignature, defaultRifePaths, DEFAULT_DEDUP_THRESHOLD, DEFAULT_MAX_FLOW_MAE, RIFE_RAMP_PACING, SLOWMO_BYPASS_RELAX, SLOWMO_BYPASS_MAX_SPEED } from './rife-velocity.mjs';
 import { upscaleVideo, upscaleCacheSignature, defaultUpscalerPaths, UPSCALE_MODEL, UPSCALE_SCALE } from './pro-upscale.mjs';
 
@@ -393,9 +393,9 @@ async function qaVideo({ workDir, video, timeline, fps, frames, hasMatting, widt
     const r = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(t), '-i', video, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgba', path.join(qaDir, file)], { encoding: 'utf8' });
     if (r.status !== 0) throw new Error('QA frame extract failed: ' + String(r.stderr).slice(0, 200));
     const seg = resolveTimelineAt(timeline, t), index = Math.min(frames - 1, Math.floor(t * fps));
-    // invertImpact is an intentional single-frame negative flash: colour/sharpness
+    // invertImpact/monoImpact are intentional single-frame flashes: colour/sharpness
     // QA of that frame would grade the effect itself, so sample the surrounding look.
-    if (seg.preset === 'invertImpact') { effectExempt.push({ t, preset: seg.preset }); continue; }
+    if (EFFECT_FRAME_PRESETS.includes(seg.preset)) { effectExempt.push({ t, preset: seg.preset }); continue; }
     const entry = { file, t, preset: seg.preset, referenceFile: `ref${i}.rgba` };
     if (intentionalBlurFrames.has(index)) entry.sharpnessExempt = true;
     if (seg.preset === 'hardImpact' && Number.isFinite(seg.peak) && Math.abs(t - seg.peak) <= 0.08) entry.peak = true;

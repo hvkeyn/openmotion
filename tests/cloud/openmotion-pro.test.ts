@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PRO_RUN_SCHEMA, parseProArgs, buildRunConfig, buildDefaultTimeline, resolveRenderTempDir, getMaskConfidence, buildSceneHtml, finalMuxTarget, mattingCacheSignature, parseTrailShift } from '../../skills/openmotion-recreate/assets/effects/pro/openmotion-pro.mjs';
-import { PRO_PRESETS, applyDofGate, DOF_PRESET_NAMES } from '../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs';
+import { PRO_PRESETS, applyDofGate, DOF_PRESET_NAMES, EFFECT_FRAME_PRESETS } from '../../skills/openmotion-recreate/assets/effects/pro/pro-presets.mjs';
 import { normalizeProMode, DEFAULT_PRO_MODE, summarizeProRunManifest } from '../../shared/pro-mode.ts';
 import { buildEditPlan } from '../../skills/openmotion-recreate/scripts/reference_combine.mjs';
 
@@ -319,6 +319,20 @@ test('invertImpact preset emits a decaying invert amount that overrides can tune
   assert.ok(tuned.invert <= 0.5 + 1e-9, 'invertMul override caps the flash');
   const plain: any = (PRO_PRESETS as any).smoothFlow.evaluate(0.5, {});
   assert.equal(plain.invert ?? 0, 0, 'other presets stay un-inverted');
+});
+
+test('monoImpact gives a thresholded black-and-white impact frame and effect presets are listed for QA exemption', () => {
+  const start: any = (PRO_PRESETS as any).monoImpact.evaluate(0, { intensity: 1 });
+  const later: any = (PRO_PRESETS as any).monoImpact.evaluate(0.3, { intensity: 1 });
+  assert.ok(start.monoImpact > 0.7, 'impact frame starts strongly thresholded: ' + start.monoImpact);
+  assert.equal(start.monoThreshold, 0.48);
+  assert.ok(later.monoImpact < 0.05, 'threshold effect decays in ~2 frames: ' + later.monoImpact);
+  const tuned: any = (PRO_PRESETS as any).monoImpact.evaluate(0, { intensity: 1 }, { monoThresholdAdd: 0.1, monoImpactMul: 0.5 });
+  assert.ok(tuned.monoThreshold >= 0.579 && tuned.monoImpact <= 0.5, 'monoImpact overrides tune threshold and strength');
+  assert.ok(EFFECT_FRAME_PRESETS.includes('invertImpact') && EFFECT_FRAME_PRESETS.includes('monoImpact'));
+  const amv: any = (PRO_PRESETS as any).amvSfx.evaluate(0.3, { width: 1280, height: 720 });
+  assert.equal(amv.colorLutPreset, 'coldSteel');
+  assert.ok(amv.chroma > 0 && amv.bloomIntensity > 0.2 && amv.contrast >= 0.3 && amv.halation > 0.2, 'amvSfx carries the teal SFX-edit look');
 });
 
 test('scene frame selection rounds millisecond-precision HyperFrames times', () => {

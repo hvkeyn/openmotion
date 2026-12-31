@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import puppeteer from 'puppeteer-core';
 import { auditFrames, selectPreflightTimes } from './pro-qa.mjs';
-import { resolveTimelineAt } from './pro-presets.mjs';
+import { resolveTimelineAt, EFFECT_FRAME_PRESETS } from './pro-presets.mjs';
 
 export function findPreflightChrome() {
   return [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
@@ -42,7 +42,7 @@ export async function preflightAudit(options) {
   if (!chrome) throw new Error('preflight unavailable: Chrome/Edge not found');
   const duration = frames / fps;
   const times = selectPreflightTimes(timeline, duration, { max: maxFrames })
-    .filter(t => resolveTimelineAt(timeline, t)?.preset !== 'invertImpact');
+    .filter(t => !EFFECT_FRAME_PRESETS.includes(resolveTimelineAt(timeline, t)?.preset));
   const outDir = path.join(workDir, 'preflight');
   rmSync(outDir, { recursive: true, force: true }); mkdirSync(outDir, { recursive: true });
   const server = await serveDir(siteDir); const port = server.address().port;
@@ -93,5 +93,4 @@ export async function preflightAudit(options) {
     await new Promise(resolve => server.close(resolve));
   }
 }
-
 
