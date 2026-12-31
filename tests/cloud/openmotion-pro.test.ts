@@ -282,6 +282,16 @@ test('sfx cue layer CLI wiring', () => {
   assert.equal(buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4'])).sfx, null);
 });
 
+test('RIFE model and TTA flags are parsed for retime quality experiments', () => {
+  const args = parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--rife-model', 'rife-v4.6', '--rife-tta']);
+  const cfg = buildRunConfig(args);
+  assert.equal(cfg.rifeModel, 'rife-v4.6');
+  assert.equal(cfg.rifeTta, true);
+  const dflt = buildRunConfig(parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4']));
+  assert.equal(dflt.rifeModel, null);
+  assert.equal(dflt.rifeTta, false);
+});
+
 test('echo/trail and SFX stem flags are parsed, clamped and wired into the scene', () => {
   const args = parseProArgs(['--video', 'a.mp4', '--out', 'b.mp4', '--trail', '0.35', '--trail-shift', '0.01,-0.02', '--trail-gain', '0.4', '--sfx-stems', '--no-cadence']);
   const cfg = buildRunConfig(args);

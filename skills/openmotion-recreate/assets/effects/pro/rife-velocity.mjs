@@ -256,27 +256,104 @@ export function buildKeyframeSpeedCurve(audioTimeline, { fps = 30, duration = nu
     keyframes, rawKeyframes: raw, speedKeyframes: dedup, keypoints };
 }
 
+export const STRETCH_MIN_SPEED = 0.05;
+
+/** Literal Twixtor-style time stretch: `speedKeyframes` are SOURCE-time playback
+ *  rates (source seconds per output second: 1 = normal, 0.25 = quarter speed).
+ *  Output duration = ∫₀^duration dσ / speed(σ), so the slow part makes the clip
+ *  longer and the whole source range is consumed (no normalisation). Use this for
+ *  "slow this clip to 25%" Twixtor clips; the output-time mode stays the default
+ *  for duration-preserving AMV ramps. Speeds clamp to [0.05, 8] (0 = 20× slow).
+ *  Returns output-time keypoints with `sourceTime`, plus outputFrames for the
+ *  retimer, mirroring buildKeyframeSpeedCurve's shape. */
+export function buildStretchSpeedCurve(audioTimeline, { fps = 30, duration = null } = {}) {
+  const raw = Array.isArray(audioTimeline?.speedKeyframes) ? audioTimeline.speedKeyframes : [];
+  if (raw.length < 2) throw new Error('speedKeyframes needs at least two {t, speed} points');
+  const effectiveDuration = Number.isFinite(Number(duration)) && Number(duration) > 0
+    ? Number(duration)
+    : Math.max(0.1, ...(Array.isArray(audioTimeline?.timeline) ? audioTimeline.timeline.map(e => Number(e.end) || 0) : []), Number(audioTimeline?.duration) || 0);
+  const cleaned = raw.map((k, i) => {
+    const t = Number(k?.t), speed = Number(k?.speed);
+    if (!Number.isFinite(t) || !Number.isFinite(speed)) throw new Error(`speedKeyframes[${i}]: t and speed must be finite numbers`);
+    return { t: Math.max(0, Math.min(effectiveDuration, t)), speed: Math.max(STRETCH_MIN_SPEED, Math.min(8, speed)) };
+  }).sort((a, b) => a.t - b.t || a.speed - b.speed);
+  const dedup = [];
+  for (const k of cleaned) { const prev = dedup[dedup.length - 1]; if (prev && Math.abs(prev.t - k.t) < 1e-9) dedup[dedup.length - 1] = { ...k }; else dedup.push({ ...k }); }
+  if (dedup.length < 2) throw new Error('speedKeyframes needs at least two distinct times');
+  const keyframes = [{ t: 0, speed: dedup[0].speed }, ...dedup.filter(k => k.t > 0 && k.t < effectiveDuration)];
+  keyframes.push({ t: effectiveDuration, speed: dedup[dedup.length - 1].speed });
+  const speedOf = s => Math.max(STRETCH_MIN_SPEED, Math.min(8, pchipInterpolate(keyframes, Math.max(0, Math.min(effectiveDuration, s)))));
+  // F(s) = ∫₀^s dσ / speed(σ) on a fine grid (midpoint rule); invert F per output frame.
+  const gridN = Math.max(4096, Math.ceil(effectiveDuration * fps * 32));
+  const sGrid = new Float64Array(gridN + 1), outGrid = new Float64Array(gridN + 1);
+  for (let i = 0; i <= gridN; i++) {
+    const s = effectiveDuration * i / gridN; sGrid[i] = s;
+    outGrid[i] = i === 0 ? 0 : outGrid[i - 1] + (s - sGrid[i - 1]) * 0.5 * (1 / speedOf(sGrid[i - 1]) + 1 / speedOf(s));
+  }
+  const outputDuration = outGrid[gridN];
+  if (outputDuration * fps > 20000) throw new Error('stretch speed curve would produce more than 20000 frames; use a larger minimum speed');
+  // Sample output frames at t = k/fps strictly inside the stretch. The old
+  // ceil(...)+1 endpoint frame landed exactly on sourceTime=duration, which
+  // clamped to the last source frame and duplicated it for one frame at the end.
+  const outputFrames = Math.max(2, Math.round(outputDuration * fps));
+  const sourceTimeAt = targetOut => {
+    if (targetOut <= 0) return 0;
+    if (targetOut >= outputDuration) return effectiveDuration;
+    let lo = 0, hi = gridN;
+    while (lo + 1 < hi) { const mid = (lo + hi) >> 1; if (outGrid[mid] <= targetOut) lo = mid; else hi = mid; }
+    const span = outGrid[hi] - outGrid[lo];
+    const u = span > 1e-12 ? (targetOut - outGrid[lo]) / span : 0;
+    return sGrid[lo] + (sGrid[hi] - sGrid[lo]) * u;
+  };
+  const keypoints = [], speeds = [];
+  for (let k = 0; k < outputFrames; k++) {
+    const t = k / fps, s = Math.min(effectiveDuration, sourceTimeAt(t));
+    const speed = speedOf(s); speeds.push(speed);
+    keypoints.push({ t: Number(t.toFixed(4)), speed: Number(speed.toFixed(4)), sourceTime: Number(s.toFixed(4)) });
+  }
+  // Authored ramp windows are in source time; store them in output time (preserveOutsideRamps).
+  const rampWindows = []; let winStart = null;
+  for (let k = 0; k <= gridN; k++) {
+    const moving = Math.abs(pchipInterpolate(keyframes, sGrid[k]) - 1) > 1e-6;
+    if (moving && winStart == null) winStart = k;
+    if (!moving && winStart != null) { rampWindows.push({ start: Number(outGrid[winStart].toFixed(4)), end: Number(outGrid[k].toFixed(4)) }); winStart = null; }
+  }
+  if (winStart != null) rampWindows.push({ start: Number(outGrid[winStart].toFixed(4)), end: Number(outputDuration.toFixed(4)) });
+  return { fps, mode: 'stretch', timebase: 'source', baselineSpeed: 1, slowmoFactor: Math.min(...speeds), whipFactor: Math.max(...speeds), minRampGap: 0,
+    rampFrames: { lead: 0, drop: 0, hold: 0, recovery: 0 }, rampWindows, peaks: [], candidatePeaks: [], skippedPeaks: [],
+    duration: Number(effectiveDuration.toFixed(3)), outputDuration: Number((outputFrames / fps).toFixed(3)), outputFrames,
+    normalize: false, speedScale: 1, keyframes, rawKeyframes: raw, speedKeyframes: dedup, keypoints };
+}
+
 /** Deterministic cache key for a retime run (no timestamps). */
 export function rifeCacheSignature(input) {
   return createHash('sha1').update(JSON.stringify(input)).digest('hex').slice(0, 16);
 }
 
 /** Fractional position in the interpolated pool for a source-frame position.
- * uniqueIndices: original frame numbers kept after dedup; poolCount = (unique-1)*factor+1.
- * RIFE gives exactly `factor` steps to each consecutive pair of *unique* inputs, so
- * interpolation is valid only across a one-frame gap. A deduped gap of several
- * original frames is a near-identical hold of the previous unique frame; stretching
- * that gap across the RIFE pair would morph toward the next unrelated pose. Hold it
- * until the next unique frame arrives. The caller blends floor/ceil with the fractional
- * part; never round, otherwise 1080p cadence collapses to 0,0,0,1,1,1. */
+ * uniqueIndices: original frame numbers kept after dedup.
+ *
+ * The ncnn tool maps its M outputs over N input frames as `source = i * N / M`
+ * (see rife-ncnn-vulkan main.cpp: `scale = count / numframe; fx = i * scale`),
+ * NOT `i * (N - 1) / (M - 1)`. We therefore request `poolCount = N * factor`, so
+ * `source = i / factor` and the unique frame j sits exactly at pool index j * factor.
+ * The old `(N-1)*factor+1` request left every sample late by up to ~0.3 unique
+ * frames and duplicated the final frame — the slow-motion drift/stutter seen in
+ * the first Twixtor examples.
+ *
+ * factor = poolCount / uniqueIndices.length (equals `factor` for a full pool).
+ * A deduped gap of several original frames: with smoothCadence=false it is held
+ * at the previous unique frame (conservative); with smoothCadence=true it blends
+ * across the gap. The caller blends floor/ceil with the fractional part; never
+ * round, otherwise 1080p cadence collapses to 0,0,0,1,1,1. */
 export function poolIndexForSourceFrame(sourceFrame, uniqueIndices, poolCount, smoothCadence = false) {
   if (!uniqueIndices?.length) return 0;
   if (sourceFrame <= uniqueIndices[0]) return 0;
+  const factor = poolCount / uniqueIndices.length;
   const last = uniqueIndices[uniqueIndices.length - 1];
-  if (sourceFrame >= last) return poolCount - 1;
+  if (sourceFrame >= last) return Math.max(0, Math.min(poolCount - 1, (uniqueIndices.length - 1) * factor));
   let j = 0; while (j < uniqueIndices.length - 2 && uniqueIndices[j + 1] <= sourceFrame) j++;
   const a = uniqueIndices[j], b = uniqueIndices[j + 1], f = (sourceFrame - a) / Math.max(1e-9, b - a);
-  const factor = (poolCount - 1) / Math.max(1, uniqueIndices.length - 1);
   // smoothCadence: Twixtor/fps-conversion mode — blend across a multi-frame duplicate gap.
   // Default keeps the conservative hold used when duplicated source frames are intentional.
   const pos = (!smoothCadence && b - a > 1) ? j * factor : (j + f) * factor;
@@ -337,7 +414,7 @@ export async function applyShutterBlend(frameDir, frameCount, amount) {
 }
 
 /** Full RIFE retime: dedupe -> v4.6 Vulkan interpolation -> beat curve -> integral sampling -> frames + mp4. */
-export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, slowmoFactor = 0.3, dedupThreshold = DEFAULT_DEDUP_THRESHOLD, dedupe = true, factor = 4, maxFlowMae = DEFAULT_MAX_FLOW_MAE, intermediateLossless = false, preserveOutsideRamps = false, smoothCadence = false, motionBlur = 0,
+export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, slowmoFactor = 0.3, dedupThreshold = DEFAULT_DEDUP_THRESHOLD, dedupe = true, factor = 4, maxFlowMae = DEFAULT_MAX_FLOW_MAE, intermediateLossless = false, preserveOutsideRamps = false, smoothCadence = false, motionBlur = 0, tta = false,
   rifeExe = defaultRifePaths().exe, model = defaultRifePaths().model, ffmpeg = process.env.HYPERFRAMES_FFMPEG_PATH || 'ffmpeg' }) {
   mkdirSync(outDir, { recursive: true });
   const srcDir = path.join(outDir, 'src'), uniqueDir = path.join(outDir, 'unique'), poolDir = path.join(outDir, 'pool'), frameDir = path.join(outDir, 'frames');
@@ -354,17 +431,27 @@ export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, s
     ? dedupeGrayFrames(grayFrames.slice(0, frameCount), dedupThreshold)
     : { unique: Array.from({ length: frameCount }, (_, i) => i), duplicateFlags: new Array(frameCount).fill(false), diffs: new Array(frameCount).fill(0), duplicates: 0 };
   for (let u = 0; u < dedup.unique.length; u++) copyFileSync(path.join(srcDir, srcFiles[dedup.unique[u]]), path.join(uniqueDir, `u-${String(u + 1).padStart(5, '0')}.png`));
-  const nU = dedup.unique.length, poolCount = nU > 1 ? (nU - 1) * factor + 1 : 1;
-  if (nU > 1) run(rifeExe, ['-i', uniqueDir, '-o', poolDir, '-n', String(poolCount), '-m', model, '-g', '0', '-j', '1:2:2', '-f', '%08d.png']);
+  const nU = dedup.unique.length;
+  // rife-ncnn-vulkan maps M outputs over N unique inputs as source = i*N/M.
+  // Request M = N*factor so source = i/factor and every unique frame lands on an
+  // exact integer pool index (the old (N-1)*factor+1 misaligned the samples).
+  const poolCount = nU > 1 ? nU * factor : 1;
+  if (nU > 1) run(rifeExe, ['-i', uniqueDir, '-o', poolDir, '-n', String(poolCount), '-m', model, '-g', '0', '-j', '1:2:2', '-f', '%08d.png', ...(tta ? ['-x', '-z'] : [])]);
   else copyFileSync(path.join(uniqueDir, 'u-00001.png'), path.join(poolDir, '00000001.png'));
   const pool = readdirSync(poolDir).filter(f => /\.(png|jpg)$/i.test(f)).sort();
+  if (pool.length !== poolCount) throw new Error(`RIFE produced ${pool.length} pool frames, expected ${poolCount} (N=${nU} unique, factor ${factor})`);
   const keyframed = Array.isArray(audioTimeline?.speedKeyframes) && audioTimeline.speedKeyframes.length >= 2;
+  const sourceTimebase = keyframed && audioTimeline?.timebase === 'source';
   const curve = keyframed
-    ? buildKeyframeSpeedCurve(audioTimeline, { fps, duration: frameCount / fps, normalize: audioTimeline?.normalizeSpeed !== false })
+    ? (sourceTimebase ? buildStretchSpeedCurve(audioTimeline, { fps, duration: frameCount / fps })
+      : buildKeyframeSpeedCurve(audioTimeline, { fps, duration: frameCount / fps, normalize: audioTimeline?.normalizeSpeed !== false }))
     : buildBeatSpeedCurve(audioTimeline, { fps, slowmoFactor, duration: frameCount / fps });
+  // Stretch mode (source-time keyframes) produces a longer output; all other modes
+  // keep the input frame count so duration stays unchanged.
+  const outFrames = Number(curve.outputFrames) > 0 ? Number(curve.outputFrames) : frameCount;
   const keepOnlyRamps = Boolean(preserveOutsideRamps) && Array.isArray(curve.rampWindows) && curve.rampWindows.length > 0;
   const schedule = [];
-  for (let k = 0; k < frameCount; k++) {
+  for (let k = 0; k < outFrames; k++) {
     const point = curve.keypoints[Math.min(k, curve.keypoints.length - 1)];
     const sourceFrame = Math.min(frameCount - 1, point.sourceTime * fps);
     const poolPos = nU > 1 ? poolIndexForSourceFrame(sourceFrame, dedup.unique, pool.length, smoothCadence) : 0;
@@ -397,28 +484,36 @@ export async function retimeWithRife({ video, audioTimeline, outDir, fps = 30, s
     schedule.push({ out: k, t: Number((k / fps).toFixed(3)), speed: point.speed, sourceTime: point.sourceTime, sourceFrame: Number(sourceFrame.toFixed(3)),
       poolFrame: Number(poolPos.toFixed(4)), poolFrameA: blend.a, poolFrameB: blend.b, poolMix: Number(blend.mix.toFixed(4)), sampleKind: blend.mix > 0 ? 'pool-blend' : 'pool-exact' });
   }
-  const shutterBlendedFrames = await applyShutterBlend(frameDir, frameCount, motionBlur);
+  const shutterBlendedFrames = await applyShutterBlend(frameDir, outFrames, motionBlur);
   const retimedVideo = path.join(outDir, 'retimed.mp4');
   // Normal runs keep the compact CRF18 intermediate for compatibility. A
   // restored AI-upscale source uses lossless 4:4:4 so fine line art is not
   // compressed again before ProCompositor and the final delivery encode.
   run(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-framerate', String(fps), '-i', path.join(frameDir, 'frame-%04d.png'),
     '-c:v', 'libx264', '-preset', 'veryfast', ...(intermediateLossless ? ['-crf', '0', '-pix_fmt', 'yuv444p'] : ['-pix_fmt', 'yuv420p', '-crf', '18']), '-an', retimedVideo]);
-  const plan = { schema: RIFE_PLAN_SCHEMA, fps, curveMode: keyframed ? 'keyframes' : 'hardImpact', speedKeyframes: keyframed ? curve.keyframes : null, normalizeSpeed: keyframed ? curve.normalize : null, speedScale: keyframed ? curve.speedScale : null, slowmoFactor, whipFactor: curve.whipFactor, baselineSpeed: curve.baselineSpeed, rampFrames: curve.rampFrames, rampWindows: curve.rampWindows, preserveOutsideRamps: keepOnlyRamps, dedupThreshold, dedupe, maxFlowMae, motionBlur: Number(motionBlur) || 0, shutterBlendedFrames, slowmoBypassRelax: SLOWMO_BYPASS_RELAX, slowmoBypassMaxSpeed: SLOWMO_BYPASS_MAX_SPEED, intermediateLossless, smoothCadence, originalOutsideRampFrames: schedule.filter(s => s.sampleKind === 'original-outside-ramp').length, largeMotionBypassFrames: schedule.filter(s => s.sampleKind === 'large-motion-bypass').length, minRampGap: curve.minRampGap, factor,
-    sourceFrames: frameCount, uniqueFrames: nU, duplicateFrames: dedup.duplicates, poolCount: pool.length, peaks: curve.peaks, schedule, curve: curve.keypoints };
+  const plan = { schema: RIFE_PLAN_SCHEMA, fps, curveMode: keyframed ? curve.mode : 'hardImpact', timebase: sourceTimebase ? 'source' : 'output',
+    speedKeyframes: keyframed ? curve.keyframes : null, normalizeSpeed: keyframed ? curve.normalize : null, speedScale: keyframed ? curve.speedScale : null,
+    slowmoFactor, whipFactor: curve.whipFactor, baselineSpeed: curve.baselineSpeed, rampFrames: curve.rampFrames, rampWindows: curve.rampWindows,
+    preserveOutsideRamps: keepOnlyRamps, dedupThreshold, dedupe, maxFlowMae, motionBlur: Number(motionBlur) || 0, shutterBlendedFrames,
+    tta: Boolean(tta), model: path.basename(model), poolRequested: poolCount,
+    slowmoBypassRelax: SLOWMO_BYPASS_RELAX, slowmoBypassMaxSpeed: SLOWMO_BYPASS_MAX_SPEED, intermediateLossless, smoothCadence,
+    originalOutsideRampFrames: schedule.filter(s => s.sampleKind === 'original-outside-ramp').length, largeMotionBypassFrames: schedule.filter(s => s.sampleKind === 'large-motion-bypass').length,
+    minRampGap: curve.minRampGap, factor,
+    sourceFrames: frameCount, outputFrames: outFrames, outputDuration: Number((outFrames / fps).toFixed(3)),
+    uniqueFrames: nU, duplicateFrames: dedup.duplicates, poolCount: pool.length, peaks: curve.peaks, schedule, curve: curve.keypoints };
   writeFileSync(path.join(outDir, 'rife-plan.json'), JSON.stringify(plan, null, 1));
   writeFileSync(path.join(outDir, 'rife-timeline.json'), JSON.stringify(curve, null, 1));
-  return { plan, retimedVideo, framesDir: frameDir, frameCount, uniqueFrames: nU, duplicateFrames: dedup.duplicates, poolCount: pool.length, curve };
+  return { plan, retimedVideo, framesDir: frameDir, frameCount: outFrames, sourceFrameCount: frameCount, uniqueFrames: nU, duplicateFrames: dedup.duplicates, poolCount: pool.length, curve };
 }
 
 async function main() {
   const args = process.argv.slice(2), value = n => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
   const video = args[0];
-  if (!video || args.includes('--help') || !value('--out')) { console.log('Usage: node rife-velocity.mjs <video> --out <dir> --audio-timeline <audio-timeline.json> [--fps 30] [--slowmo-factor 0.3] [--dedup-threshold 0.003] [--no-dedupe] [--max-flow-mae 0.075] [--factor 4] [--motion-blur 0..0.8] [--rife exe] [--model dir]'); return; }
+  if (!video || args.includes('--help') || !value('--out')) { console.log('Usage: node rife-velocity.mjs <video> --out <dir> --audio-timeline <audio-timeline.json> [--fps 30] [--slowmo-factor 0.3] [--dedup-threshold 0.003] [--no-dedupe] [--max-flow-mae 0.075] [--factor 4] [--motion-blur 0..0.8] [--tta] [--rife exe] [--model dir]'); console.log('Velocity timeline with "timebase":"source" and speedKeyframes in source time lengthens the output (literal slow motion); default output timebase keeps the duration.'); return; }
   const timelinePath = value('--audio-timeline');
   const timeline = timelinePath ? JSON.parse(readFileSync(timelinePath, 'utf8')) : [];
   const result = await retimeWithRife({ video: path.resolve(video), audioTimeline: timeline, outDir: path.resolve(value('--out')), fps: Number(value('--fps') || 30),
-    slowmoFactor: Number(value('--slowmo-factor') || 0.3), dedupThreshold: Number(value('--dedup-threshold') || DEFAULT_DEDUP_THRESHOLD), dedupe: !args.includes('--no-dedupe'), factor: Number(value('--factor') || 4), maxFlowMae: Number(value('--max-flow-mae') || DEFAULT_MAX_FLOW_MAE), motionBlur: Number(value('--motion-blur') || 0), preserveOutsideRamps: args.includes('--preserve-outside-ramps'), smoothCadence: args.includes('--smooth-cadence'),
+    slowmoFactor: Number(value('--slowmo-factor') || 0.3), dedupThreshold: Number(value('--dedup-threshold') || DEFAULT_DEDUP_THRESHOLD), dedupe: !args.includes('--no-dedupe'), factor: Number(value('--factor') || 4), maxFlowMae: Number(value('--max-flow-mae') || DEFAULT_MAX_FLOW_MAE), motionBlur: Number(value('--motion-blur') || 0), preserveOutsideRamps: args.includes('--preserve-outside-ramps'), smoothCadence: args.includes('--smooth-cadence'), tta: args.includes('--tta'),
     ...(value('--rife') ? { rifeExe: value('--rife') } : {}), ...(value('--model') ? { model: value('--model') } : {}) });
   console.log(`RIFE: ${result.frameCount} frames, unique ${result.uniqueFrames}, duplicates ${result.duplicateFrames}, pool ${result.poolCount} -> ${result.retimedVideo}`);
 }

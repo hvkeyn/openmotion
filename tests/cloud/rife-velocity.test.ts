@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBeatSpeedCurve, buildKeyframeSpeedCurve, pchipInterpolate, writePoolSample, applyShutterBlend, dedupeGrayFrames, poolIndexForSourceFrame, poolBlendForSourceFrame, rifeCacheSignature, DEFAULT_DEDUP_THRESHOLD,
+import { buildBeatSpeedCurve, buildKeyframeSpeedCurve, buildStretchSpeedCurve, pchipInterpolate, writePoolSample, applyShutterBlend, dedupeGrayFrames, poolIndexForSourceFrame, poolBlendForSourceFrame, rifeCacheSignature, DEFAULT_DEDUP_THRESHOLD,
   normalizedFrameMae, framePairMae, largeMotionBypass, largeMotionThresholdForSpeed, DEFAULT_MAX_FLOW_MAE, SLOWMO_BYPASS_RELAX } from '../../skills/openmotion-recreate/assets/effects/pro/rife-velocity.mjs';
 import sharp from 'sharp';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -97,11 +97,14 @@ test('anime dedup: identical or near-identical grey frames collapse to unique ph
 
 test('pool indexing maps a fractional source frame into the RIFE x4 pool', () => {
   const unique = [0, 1, 2, 3];
-  const poolCount = (unique.length - 1) * 4 + 1; // 13
+  // rife-ncnn-vulkan maps M outputs over N inputs as source = i*N/M. Requesting
+  // M = N*factor makes the tool's source position simply i/factor, so unique
+  // frame j lives at pool index j*factor (not the old (N-1)*4+1 layout).
+  const poolCount = unique.length * 4; // 16
   assert.equal(poolIndexForSourceFrame(0, unique, poolCount), 0);
   assert.equal(poolIndexForSourceFrame(2, unique, poolCount), 8);
   assert.equal(poolIndexForSourceFrame(1, unique, poolCount), 4);
-  assert.equal(poolIndexForSourceFrame(99, unique, poolCount), poolCount - 1);
+  assert.equal(poolIndexForSourceFrame(99, unique, poolCount), (unique.length - 1) * 4, 'last unique frame, not the trailing tool duplicates');
   assert.ok(Math.abs(poolIndexForSourceFrame(1.2, unique, poolCount) - 4.8) < 1e-9, 'fractional pool position, no rounding');
   const blend = poolBlendForSourceFrame(1.2, unique, poolCount);
   assert.equal(blend.a, 4); assert.equal(blend.b, 5); assert.ok(Math.abs(blend.mix - 0.8) < 1e-9);
@@ -115,6 +118,16 @@ test('pool indexing maps a fractional source frame into the RIFE x4 pool', () =>
   assert.equal(poolIndexForSourceFrame(3, sparse, poolCount), 4, 'deduped frame 3 holds unique frame 2');
   assert.equal(poolIndexForSourceFrame(4, sparse, poolCount), 8);
   assert.equal(poolIndexForSourceFrame(5.5, sparse, poolCount), 8);
+  // smoothCadence spreads a multi-frame duplicate gap across the interpolated pair.
+  assert.equal(poolIndexForSourceFrame(1, sparse, poolCount, true), 2);
+  assert.ok(Math.abs(poolIndexForSourceFrame(1.5, sparse, poolCount, true) - 3) < 1e-9);
+  assert.equal(poolIndexForSourceFrame(2, sparse, poolCount, true), 4);
+  // Ten unique frames at factor 4 request 40 pool frames: the unique frames sit at
+  // exact multiples of 4 and the final 3 tool outputs are duplicates we never sample.
+  const ten = [0, 3, 6, 9, 12, 15, 18, 21, 24, 27];
+  const full = ten.length * 4;
+  for (let j = 0; j < ten.length; j++) assert.equal(poolIndexForSourceFrame(ten[j], ten, full), j * 4, 'unique ' + j + ' is exact');
+  assert.equal(poolIndexForSourceFrame(1, ten, full, true), 4 / 3, 'one third of a three-frame gap is pool 1.333');
 });
 
 test('rife cache signature is deterministic and changes with inputs', () => {
@@ -203,6 +216,27 @@ test('writePoolSample blends fractional RIFE positions instead of copying the ne
       assert.ok(Math.abs(raw[0] - expected) <= 2, `position ${position}: expected ~${expected}, got ${raw[0]}`);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('source-time stretch keyframes produce a truly lengthened slow motion', () => {
+  const steady = buildStretchSpeedCurve({ speedKeyframes: [{ t: 0, speed: 0.5 }, { t: 2, speed: 0.5 }] }, { fps: 30, duration: 2 });
+  assert.equal(steady.mode, 'stretch');
+  assert.equal(steady.timebase, 'source');
+  assert.ok(Math.abs(steady.outputDuration - 4) < 0.05, 'output duration = source / speed: ' + steady.outputDuration);
+  assert.equal(steady.outputFrames, 4 * 30);
+  assert.ok(steady.keypoints.every((k: any, i: number) => i === 0 || (k.sourceTime >= steady.keypoints[i - 1].sourceTime && k.sourceTime <= 2 + 1e-9)));
+  assert.ok(steady.keypoints[steady.keypoints.length - 1].sourceTime < 2 && steady.keypoints[steady.keypoints.length - 1].sourceTime > 1.96, 'last output frame stays just inside the source end');
+  assert.ok(steady.keypoints[steady.keypoints.length - 1].sourceTime > steady.keypoints[steady.keypoints.length - 2].sourceTime, 'no duplicated final frame');
+  assert.ok(Math.abs(steady.keypoints[30].sourceTime - 0.5) < 0.02, 'after one output second at 0.5x we are 0.5 s into the source');
+  const ramp = buildStretchSpeedCurve({ speedKeyframes: [{ t: 0, speed: 1 }, { t: 0.3, speed: 1 }, { t: 0.5, speed: 0.25 }, { t: 1.1, speed: 0.25 }, { t: 1.3, speed: 1 }, { t: 1.5, speed: 1 }] }, { fps: 30, duration: 1.5 });
+  assert.ok(ramp.outputDuration > 3, 'slow middle extends the output: ' + ramp.outputDuration);
+  const slow = ramp.keypoints.filter((k: any) => k.t >= 0.8 && k.t <= 2.8);
+  const perFrame = slow.map((k: any, i: number) => i ? k.sourceTime - slow[i - 1].sourceTime : null).filter((v: any) => v !== null);
+  assert.ok(perFrame.every((d: number) => d > 0 && d < 0.02), 'slow section advances monotonically by < 0.6 source frames per output frame');
+  assert.ok(ramp.keypoints[ramp.keypoints.length - 1].sourceTime > 1.46 && ramp.keypoints[ramp.keypoints.length - 1].sourceTime < 1.5, 'final frame stays inside the source, avoiding an end duplicate');
+  const frozen = buildStretchSpeedCurve({ speedKeyframes: [{ t: 0, speed: 0 }, { t: 1, speed: 0 }] }, { fps: 30, duration: 1 });
+  assert.ok(frozen.outputFrames > 500, 'zero speed clamps to the 20x slow-stretch floor instead of dividing by zero');
+  assert.throws(() => buildStretchSpeedCurve({ speedKeyframes: [{ t: 0, speed: 1 }] }, { duration: 1 }), /at least two/);
 });
 
 test('applyShutterBlend mixes each frame toward its unmodified previous neighbour', async () => {
