@@ -2,6 +2,8 @@
 
 Everything below is local, deterministic and works offline. AMV = beat-cut rhythm, keyframed slow-motion, impact accents and layered SFX; no external service is required.
 
+For realistic AI-generated one-shots (foley, glass, impacts, whooshes) see the separate `sfx-ai` topic: optional Stable Audio 3 Small-SFX via the official local TFLite runtime. Generated WAV paths plug into the same `--sfx` cue sheets.
+
 ## 1. Twixtor-style retiming (`rife-velocity.mjs`, `openmotion-pro`)
 
 - `smoothCadence` is on by default: duplicate-frame gaps are interpolated continuously instead of holding. Use `--no-smooth-cadence` for intentional animation holds.
