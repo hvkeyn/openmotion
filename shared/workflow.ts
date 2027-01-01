@@ -58,6 +58,7 @@ export const workflowRegistry = {
       profile: 'skills/openmotion-recreate/references/reference-profile.md',
       effects: 'skills/openmotion-recreate/references/effect-presets.md',
       rendering: 'skills/openmotion-recreate/references/rendering.md',
+      sfx: 'skills/openmotion-recreate/references/sfx-editing.md',
       rendercode: 'skills/openmotion-recreate/assets/reconstruction.js',
       verification: 'skills/openmotion-recreate/references/verify.md',
     },

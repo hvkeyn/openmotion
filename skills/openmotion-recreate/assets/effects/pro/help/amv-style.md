@@ -103,7 +103,7 @@ repeated pairs, median MAE 9.954, trimmedJerk 5.343 permille (raw jerk 22.379 is
 
 - Reference: https://coub.com/view/gk71fhmihj · https://coub.com/api/v2/coubs/gk71fhmihj · https://coub.com/blafesfx/coubs · https://t.me/B1afe · https://www.youtube.com/c/Blafe
 - Wyzowl SFX Kit (CC0, synthesized, sync metadata): https://github.com/wyzowl/sfx-kit
-- pixel2motion CC0 sounds: https://github.com/nolangz/pixel2motion/tree/main/assets/sounds/sfx · credits https://github.com/nolangz/pixel2motion/blob/main/assets/sounds/CREDITS.md
+- pixel2motion CC0 sounds: [sound files](https://github.com/nolangz/pixel2motion/tree/main/assets/sounds/sfx) · [credits](https://github.com/nolangz/pixel2motion/blob/main/assets/sounds/CREDITS.md)
 - Kenney Impact Sounds (CC0): https://kenney.nl/assets/impact-sounds
 - sat0oshi/free-sound-effects (CC0): https://github.com/sat0oshi/free-sound-effects
 - editin-labs/free-sound-effects-for-video (CC0): https://github.com/editin-labs/free-sound-effects-for-video

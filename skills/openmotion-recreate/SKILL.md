@@ -72,6 +72,8 @@ Apply the changes with care: fit longer text with related layout and reading-tim
 
 Sound: when the reference has sound, the remix has sound. Keep the reference soundtrack by default (extract it as AAC `.m4a` and import it) and re-time it to the new cut. A voiceover that names the reference's brand or product is replaced with the user's lines in the reference's language, delivery and timing when speech generation is available and consented. An unanswered consent question stays pending; do not remove or replace the narration to get around it. If generation is unavailable or declined, follow the audio alternative the user chose; if the narration cannot be separated from the music, say so. When the reference carries captions or the film needs readable subtitles synced to kept or newly generated narration (without duplicating synchronized on-screen display typography), manage them as an editable native caption layer via [the shared caption-sync contract](../openmotion-production/references/sound.md#配音与可编辑字幕协同). Deliver a silent film only when the user asks or the reference is silent.
 
+For the reference's sound-design vocabulary — CC0 bank vs procedural synth vs realistic Stable Audio 3 SFX, cue-sheet controls, auto-AMV planning, impact-frame pairing, layering, stems and licensing — read the [SFX editing playbook](references/sfx-editing.md) before writing any cue sheet or promising an AI sound.
+
 When the final video is ready, open the editor through the [editable preview handoff](../openmotion-production/references/native.md#editable-preview-handoff); export and delivery follow §6 and §7.
 
 ## 6. Export and requested review
@@ -94,6 +96,8 @@ Apply follow-ups to the same project with the shared edit workflow. Use §6 for 
 
 The Pro engine lives in `assets/effects/pro/` (WebGL2 ProCompositor, presets, QA/healer, RIFE, matting, montage, MCP).
 
+**Sound first:** for any SFX/impact/mix/retime-with-sound task, read the [SFX editing playbook](references/sfx-editing.md). It is the maintained decision guide for source choice, cue fields, the auto-AMV planner, layer recipes, AI SFX, mixing/stems, licensing and troubleshooting; the Pro help topics hold the exact schemas.
+
 ### Layered look (ProCompositor)
 - Order: background (A/B, DOF) -> mid-ground RGBA (`setMidGround`) -> foreground cut-out (`setForeground`, alpha) -> rim light + Light Wrap
   (`fg.a * (1 - erodedAlpha)` only, never full-frame) -> bloom + S-curve grade.
@@ -111,10 +115,22 @@ The Pro engine lives in `assets/effects/pro/` (WebGL2 ProCompositor, presets, QA
 
 ### MCP tools (unified local stdio server: `node assets/effects/pro/openmotion-mcp.mjs`, or `npm run mcp`)
 - Entry point: `openmotion-mcp.mjs` (unified wrapper; `--print-config` prints a paste-ready mcpServers JSON, `--help` prints usage). Core engine `pro-mcp.mjs` exports `serveStdio()`, `PRO_MCP_TOOLS`, `callProTool`.
-- Original three: `openmotion_pro_analyze_media` (videos[] + optional audio → scenes/timeline/plan), `openmotion_pro_build_prototype` (plan → openmotion-pro run → manifest), `openmotion_pro_patch_segment` (plan time range → only changed clips re-rendered → splices).
-- Added: `openmotion_pro_help` (list/read/search topics + add_note → persistent `help/note-*.md`), `openmotion_pro_list_presets` (23 live presets + styles), `openmotion_pro_probe_media`, `openmotion_pro_matte`, `openmotion_pro_upscale`, `openmotion_pro_inspect_run`, `openmotion_pro_render_clip`.
-- Resources: `openmotion://pro/help/<slug>` (overview, pipeline, presets, recipes, tools + user notes) through `resources/list|read`. Help is plain Markdown under `assets/effects/pro/help`, so any agent can extend it with `openmotion_pro_help({action:'add_note'})` or by dropping a file there.
+- 13 tools, `PRO_MCP_VERSION` 1.8.0. Core: `openmotion_pro_analyze_media` (videos[] + optional audio → scenes/timeline/plan), `openmotion_pro_build_prototype` (plan → openmotion-pro run → manifest), `openmotion_pro_patch_segment` (plan time range → only changed clips re-rendered → splices), `openmotion_pro_render_clip` (one clip/full pipeline; accepts `sfx`, `sfxStems`, `velocityTimeline`, Lightroom-style timeline `overrides`, flow motion blur), `openmotion_pro_inspect_run`, `openmotion_pro_probe_media`, `openmotion_pro_matte`, `openmotion_pro_upscale`.
+- Discovery: `openmotion_pro_help` (list/read/search topics + add_note → persistent `help/note-*.md`), `openmotion_pro_list_presets` (31 live presets + 14 styles; query it rather than relying on old lists).
+- Sound: `openmotion_pro_synth_sfx` (16 procedural recipes → WAV/pack/list), `openmotion_pro_generate_sfx` (optional local Stable Audio 3 Small-SFX: examples/status/generate/pack; requires user-installed backend/weights under the Stability AI Community License), `openmotion_pro_plan_amv_sfx` (cue sheet + visual accent timeline, palette bank/synth/mixed).
+- Resources: `openmotion://pro/help/<slug>` (overview, pipeline, presets, recipes, tools + user notes) through `resources/list|read`. Help is plain Markdown under `assets/effects/pro/help`, so any agent can extend it with `openmotion_pro_help({action:'add_note'})` or by dropping a file there. Read `amv-sfx`, `sfx-ai`, `amv-style` and `color-systems` before changing Pro sound/look decisions.
 - The cloud OpenMotion MCP keeps the project-scoped phase-one tools; this local companion is for machines with CUDA/Vulkan/RIFE. Both can be configured side by side.
+
+### SFX protocol — quick decisions
+
+- **Keep the reference soundtrack** and retime it to the new cut; layer SFX on the new cut times. Replace or remove music/dialogue only on request.
+- **Source choice:** CC0 bank (15 keys) for fast natural whooshes/impacts/bells; procedural synth (16 recipes) for original tonal/sub/riser/braam/glitch design; Stable Audio 3 Small-SFX for realistic foley/glass/metal/custom one-shots; user files for exact licensed recordings. Check `openmotion_pro_generate_sfx({action:"status"})` before promising AI.
+- **Auto AMV:** `openmotion_pro_plan_amv_sfx` with `palette:"bank"`, `"synth"` or `"mixed"`; `intensity` starts at 0.6 (higher = louder/tighter); default `loudnessTarget:-14`. Review and hand-edit the returned cue JSON; it is a starting point.
+- **Alignment:** `syncAt` is the fraction of the measured file where the peak lands; start a cue at `T - syncAt*duration` to put the peak at T. Trimming, pitching or reslicing invalidates the original `syncAt`; re-measure or align by ear. The auto planner does this per palette asset. AI sidecars contain a measured `syncAt` for the final trimmed WAV.
+- **Cue fields:** `t`, `file`, `gainDb` (-60..24), `pan`, `trimStart`, `duration` (also duck window), fades, `pitch` (±24 st; changes duration), `duckDb` and `duckAttackMs`/`duckReleaseMs`. Per-cue gain is additive; leave headroom.
+- **Layering:** one dominant transient per event. Stack a transient/hit + optional sub/body + whoosh/air + tail, not three copies of the same whoosh/impact. Typical starting gains and composites are in the SFX playbook.
+- **Mix/master:** `openmotion-pro --sfx cues.json` mixes cues over the base; `loudnessTarget` runs up to -8 LUFS with true peak protection (default -14 from the planner). `--sfx-stems` writes SFX-only and base-ducked stems without loudnorm. Base music is ducked only by cues with `duckDb`.
+- **AI licence:** Stable Audio 3 weights are under the Stability AI Community License (not CC0); model weights are not bundled, commercial use requires registration and is limited below USD 1M revenue. Do not add generated clips to the CC0 bank; keep sidecars and the required NOTICE.
 
 ### Agent protocol for a user request ("make an AMV from these links")
 1. Call `openmotion_pro_analyze_media` with every link + the audio track. Inspect `scenes`, `plan.clips`, `plan.presetCounts`.
@@ -124,20 +140,19 @@ The Pro engine lives in `assets/effects/pro/` (WebGL2 ProCompositor, presets, QA
 3. For follow-up notes call `openmotion_pro_patch_segment` on the exact time range, re-render only `changedClipIds`/`changedRange`
    and splice. Re-run QA on the patched segment before delivering the final MP4.
 
-### Expanded effect arsenal (22 presets, Stage 16)
+### Effect and look inventory (31 presets / 14 styles)
 
 | group | presets |
 | --- | --- |
-| Beat / AMV | `hardImpact`, `bassDropShake`, `whipZoomIn`, `whipZoomOut`, `spinTransition`, `flashImpact` |
-| Glitch / Phonk | `cyberpunkChromatic`, `digitalGlitch`, `darkPhonk`, `crtDatamosh` |
-| Epic / Trailer | `epicTrailer` (2.39:1 + Teal & Orange), `godRaysGlow`, `dramaticSlowMo`, `anamorphicFlare` |
-| Flow / Aesthetic | `smoothFlow`, `softRomantic`, `parallax25D`, `goldenSunset`, `dreamyAnime`, `vhsRetro` |
-| Enhancement | `animeRemaster` (sharpen + clarity + deband-safe grain) |
+| Beat / impact / timing | `hardImpact`, `bassDropShake`, `whipZoomIn`, `whipZoomOut`, `spinTransition`, `flashImpact`, `invertImpact`, `monoImpact`, `dramaticSlowMo` |
+| Flow / aesthetic | `smoothFlow`, `neonAnime`, `parallax25D`, `softRomantic`, `goldenSunset`, `dreamyAnime`, `vhsRetro`, `godRaysGlow`, `anamorphicFlare` |
+| Glitch / phonk | `cyberpunkChromatic`, `digitalGlitch`, `darkPhonk`, `crtDatamosh` |
+| Epic / enhancement / AMV | `epicTrailer`, `animeRemaster`, `cleanAnimeEdit`, `amvSfx` |
+| Film / neutral | `filmPrint`, `filmCool`, `noirFilm`, `pastelDream`, `neutral` |
 
-Styles: `default | cyberpunk | vhs | romantic | epic | action | glitch | remaster`. New shader controls in ProCompositor: `sharpenStrength`
-(adaptive unsharp), `clarity` (local micro-contrast), `halation`, `anamorphicStreak`, `glitchAmount` + `rgbSplitDir`, `zoomBlurStrength`
-+ `spinBlurAngle`, `letterboxRatio`, `colorLutPreset` (`tealOrange | bleachBypass | goldenHour | coldSteel | vibrantAnime`).
-`pro-audio` cycles these pools: breakdown → smoothFlow/softRomantic/dreamyAnime/goldenSunset, buildup → neonAnime/cyberpunkChromatic/
-digitalGlitch/epicTrailer, steady → parallax25D/vhsRetro/dramaticSlowMo/animeRemaster; drop → hardImpact.
-Use `animeRemaster`/`dramaticSlowMo` for clean sharpening; `epicTrailer`/`godRaysGlow`/`anamorphicFlare` for trailer moments;
-`digitalGlitch`/`darkPhonk`/`crtDatamosh` for aggressive phonk beats; `goldenSunset`/`dreamyAnime` for lyrical scenes.
+Styles (14): `default | cyberpunk | vhs | romantic | epic | action | glitch | remaster | cleanAnimeEdit | amvSfx | filmPrint | filmCool | noir | pastelDream`. The live list is `openmotion_pro_list_presets`; names and counts change, so query it rather than trusting old tables. `amvSfx` is the teal/cyan SFX-edit look; `neutral` is a clean base for grading overrides; film looks add halation/grain/flicker/weave.
+
+ProCompositor now also carries: Colorista-class `temperature/tint/lift/gamma/gain/highlights/shadows/vibrance/hue/split-tone`; a Lightroom/Adobe Develop stack with `exposureEv`, `whites/blacks`, `dehaze`, `texture`, Tone Curve regions plus RGB point curves, eight-band HSL mixer and three-zone Color Grading (blend/balance); and LUTs `tealOrange | bleachBypass | goldenHour | coldSteel | vibrantAnime | filmWarm | filmCool | filmVivid`. Timeline `overrides` tune these per preset. RIFE provides duplicate-aware retiming, true source-time stretch (`timebase:"source"`) and optical-flow shutter blur (`flowBlur`/`flowTaps`). See `help/color-systems.md` and `help/amv-sfx.md`.
+
+`pro-audio` cycles these pools: breakdown → smoothFlow/softRomantic/dreamyAnime/goldenSunset, buildup → neonAnime/cyberpunkChromatic/digitalGlitch/epicTrailer, steady → parallax25D/vhsRetro/dramaticSlowMo/animeRemaster; drop → hardImpact.
+Use `animeRemaster`/`dramaticSlowMo` for clean sharpening; `epicTrailer`/`godRaysGlow`/`anamorphicFlare` for trailer moments; `digitalGlitch`/`darkPhonk`/`crtDatamosh` for aggressive phonk beats; `goldenSunset`/`dreamyAnime` for lyrical scenes; `filmPrint`/`filmCool`/`noirFilm`/`pastelDream` for print/film looks.
