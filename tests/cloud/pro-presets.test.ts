@@ -79,9 +79,9 @@ test('style flag maps timeline entries to the themed preset and is validated', (
 });
 
 
-test('expanded library: 30 presets, new shader filters and no over-bright bloom presets', () => {
-  assert.equal(Object.keys(PRO_PRESETS).length, 30);
-  for (const name of ['bassDropShake','whipZoomIn','whipZoomOut','spinTransition','flashImpact','invertImpact','monoImpact','amvSfx','filmPrint','filmCool','noirFilm','pastelDream','digitalGlitch','darkPhonk','crtDatamosh','epicTrailer','godRaysGlow','dramaticSlowMo','anamorphicFlare','goldenSunset','dreamyAnime','animeRemaster','cleanAnimeEdit']) assert.ok((PRO_PRESETS as any)[name], name);
+test('expanded library: 31 presets, new shader filters and no over-bright bloom presets', () => {
+  assert.equal(Object.keys(PRO_PRESETS).length, 31);
+  for (const name of ['bassDropShake','whipZoomIn','whipZoomOut','spinTransition','flashImpact','invertImpact','monoImpact','amvSfx','neutral','filmPrint','filmCool','noirFilm','pastelDream','digitalGlitch','darkPhonk','crtDatamosh','epicTrailer','godRaysGlow','dramaticSlowMo','anamorphicFlare','goldenSunset','dreamyAnime','animeRemaster','cleanAnimeEdit']) assert.ok((PRO_PRESETS as any)[name], name);
   const fields = ['sharpenStrength','clarity','halation','anamorphicStreak','glitchAmount','rgbSplitDir','zoomBlurStrength','spinBlurAngle','letterboxRatio','colorLutPreset'];
   for (const name of Object.keys(PRO_PRESETS)) {
     const o: any = (PRO_PRESETS as any)[name].evaluate(0.4, { width: 1280, height: 720 });

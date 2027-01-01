@@ -314,6 +314,9 @@ test('film look presets carry the new grading fields', () => {
   assert.ok(noir.contrast >= 0.5 && noir.grain <= 0.02);
   const pastel: any = (PRO_PRESETS as any).pastelDream.evaluate(0.3, {});
   assert.ok(pastel.blackLift > 0.015 && pastel.contrast < 0.3 && pastel.bloomIntensity > 0.3);
+  const neutral: any = (PRO_PRESETS as any).neutral.evaluate(0.3, {});
+  assert.equal(neutral.bloomIntensity, 0); assert.equal(neutral.contrast, 0); assert.equal(neutral.grain, 0);
+  assert.equal(neutral.zoom, 1); assert.equal(neutral.saturation, 1);
 });
 
 test('grading fields can be tuned through timeline overrides', () => {
@@ -329,6 +332,39 @@ test('grading fields can be tuned through timeline overrides', () => {
   assert.deepEqual(tuned.splitShadow, [0, 0.01, 0.03]);
   assert.equal(tuned.colorLutPreset, 'filmWarm');
   assert.equal(base.temperature, undefined, 'override does not mutate the preset defaults');
+});
+
+test('Lightroom/Adobe grading fields pass through timeline overrides and invalid ones are ignored', () => {
+  const base: any = (PRO_PRESETS as any).smoothFlow.evaluate(0.4, {});
+  const tuned: any = applyPresetOverrides(base, {
+    exposureEv: 0.5, whites: 0.2, blacks: -0.1, dehaze: 0.25, texture: 0.3,
+    toneCurve: [[0, 0], [0.25, 0.2], [0.75, 0.8], [1, 1]],
+    toneCurveR: [[0, 0], [1, 0.9]],
+    toneCurveRegions: [0.1, 0, 0, 0.2],
+    hslHue: [0.1, 0, 0, 0, 0, 0, 0, 0], hslSaturation: [0, 0, 0, -0.5, 0, 0, 0, 0],
+    hslLuminance: [0, 0, 0.2, 0, 0, 0, 0, 0],
+    colorGradeShadow: [220, 0.5, 0], colorGradeMidtone: [120, 0.2, 0.1], colorGradeHighlight: [35, 0.4, -0.05],
+    colorGradeBlending: 0.6, colorGradeBalance: 0.2,
+  });
+  assert.equal(tuned.exposureEv, 0.5); assert.equal(tuned.whites, 0.2); assert.equal(tuned.blacks, -0.1);
+  assert.equal(tuned.dehaze, 0.25); assert.equal(tuned.texture, 0.3);
+  assert.deepEqual(tuned.toneCurve, [[0, 0], [0.25, 0.2], [0.75, 0.8], [1, 1]]);
+  assert.deepEqual(tuned.toneCurveR, [[0, 0], [1, 0.9]]);
+  assert.deepEqual(tuned.toneCurveRegions, [0.1, 0, 0, 0.2]);
+  assert.deepEqual(tuned.hslHue, [0.1, 0, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(tuned.hslSaturation, [0, 0, 0, -0.5, 0, 0, 0, 0]);
+  assert.deepEqual(tuned.colorGradeShadow, [220, 0.5, 0]);
+  assert.deepEqual(tuned.colorGradeMidtone, [120, 0.2, 0.1]);
+  assert.deepEqual(tuned.colorGradeHighlight, [35, 0.4, -0.05]);
+  assert.equal(tuned.colorGradeBlending, 0.6); assert.equal(tuned.colorGradeBalance, 0.2);
+  assert.equal(base.toneCurve, undefined, 'override does not mutate the preset defaults');
+  const bad: any = applyPresetOverrides(base, {
+    toneCurve: [[0, 0], [0, 0.5]], toneCurveR: 'oops', toneCurveRegions: [1, 2],
+    hslHue: [1, 2], colorGradeShadow: [1, 2, 'x'], exposureEv: 'nope',
+  });
+  for (const k of ['toneCurve', 'toneCurveR', 'toneCurveRegions', 'hslHue', 'colorGradeShadow', 'exposureEv']) {
+    assert.equal(bad[k], undefined, k + ' invalid override is ignored');
+  }
 });
 
 test('echo/trail and SFX stem flags are parsed, clamped and wired into the scene', () => {

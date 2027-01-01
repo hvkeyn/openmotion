@@ -83,6 +83,7 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
       const comp2 = new ProCompositor(canvas); comp2.setTexture(0, greyBg); comp2.setTexture(1, greyBg); comp2.setForeground(pattern);
       comp2.render({ ...base }); let rd = readPixels(); const patternPlain = { left: rd(79, 50), right: rd(80, 50), flat: rd(60, 40) };
       comp2.render({ ...base, sharpenStrength: 1.2, clarity: 1.0 }); rd = readPixels(); const patternSharp = { left: rd(79, 50), right: rd(80, 50) };
+      comp2.render({ ...base, texture: 1.0 }); rd = readPixels(); const patternTexture = { left: rd(79, 50), right: rd(80, 50) };
       comp2.render({ ...base, colorLutPreset: 'tealOrange' }); rd = readPixels(); const patternLut = { flat: rd(60, 40) };
       // A white FG box on black BG: halation / anamorphic streak must see the cut-out.
       const black = document.createElement('canvas'); black.width = W; black.height = H; const bk = black.getContext('2d')!;
@@ -147,11 +148,44 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
       comp10.render({ ...base, lift: [0.1, 0, 0] }); rd = readPixels(); const greyLift = rd(80, 50);
       comp10.render({ ...base, colorLutPreset: 'filmWarm' }); rd = readPixels(); const greyWarmLut = rd(80, 50);
       comp10.render({ ...base, vibrance: 1 }); rd = readPixels(); const greyVibrance = rd(80, 50);
-      return { plain, wrapped, withMid, patternPlain, patternSharp, patternLut, flareBase, flareHalation, flareStreak, zoomCap, motionCap, motionFg,
+      comp10.render({ ...base, exposureEv: 1 }); rd = readPixels(); const greyExposure = rd(80, 50);
+      // Stage 40: Lightroom/Adobe Develop stack on dark/middle/light zones and colour bands.
+      const zonesCanvas = document.createElement('canvas'); zonesCanvas.width = W; zonesCanvas.height = H; const zctx = zonesCanvas.getContext('2d')!;
+      zctx.fillStyle = 'rgb(35,35,35)'; zctx.fillRect(0, 0, 54, H);
+      zctx.fillStyle = 'rgb(128,128,128)'; zctx.fillRect(54, 0, 54, H);
+      zctx.fillStyle = 'rgb(224,224,224)'; zctx.fillRect(108, 0, 52, H);
+      const comp11 = new ProCompositor(canvas); comp11.setTexture(0, zonesCanvas); comp11.setTexture(1, zonesCanvas);
+      const zoneSample = () => { const r = readPixels(); return { dark: r(20, 50), mid: r(80, 50), light: r(140, 50) }; };
+      comp11.render({ ...base }); const zonesPlain = zoneSample();
+      comp11.render({ ...base, whites: 1 }); const zonesWhites = zoneSample();
+      comp11.render({ ...base, blacks: 1 }); const zonesBlacks = zoneSample();
+      comp11.render({ ...base, blacks: -1 }); const zonesBlacksNeg = zoneSample();
+      comp11.render({ ...base, dehaze: 1 }); const zonesDehaze = zoneSample();
+      comp11.render({ ...base, toneCurve: [[0, 0], [0.25, 0.16], [0.75, 0.86], [1, 1]] }); const zonesCurve = zoneSample();
+      comp11.render({ ...base, toneCurveR: [[0, 0], [1, 0.6]] }); const zonesCurveRed = zoneSample();
+      comp11.render({ ...base, toneCurveRegions: [0, 0, 0, 1] }); const zonesRegions = zoneSample();
+      comp11.render({ ...base, colorGradeShadow: [220, 1, 0] }); const zonesShadow = zoneSample();
+      comp11.render({ ...base, colorGradeHighlight: [35, 1, 0] }); const zonesHighlight = zoneSample();
+      comp11.render({ ...base, colorGradeMidtone: [120, 1, 0] }); const zonesMid = zoneSample();
+      comp11.render({ ...base, toneCurve: [[0, 0], [0.25, 0.16], [0.75, 0.86], [1, 1]], hslSaturation: [0, 0, 0, -0.5, 0, 0, 0, 0], colorGradeShadow: [220, 1, 0] });
+      const lightroomMeta = comp11.lastFrame.grading;
+      const colorsCanvas = document.createElement('canvas'); colorsCanvas.width = W; colorsCanvas.height = H; const cctx = colorsCanvas.getContext('2d')!;
+      cctx.fillStyle = 'rgb(200,45,45)'; cctx.fillRect(0, 0, W, 33);
+      cctx.fillStyle = 'rgb(45,180,65)'; cctx.fillRect(0, 33, W, 33);
+      cctx.fillStyle = 'rgb(55,85,200)'; cctx.fillRect(0, 66, W, 34);
+      const comp12 = new ProCompositor(canvas); comp12.setTexture(0, colorsCanvas); comp12.setTexture(1, colorsCanvas);
+      const colorSample = () => { const r = readPixels(); return { red: r(80, 15), green: r(80, 50), blue: r(80, 84) }; };
+      comp12.render({ ...base }); const colorsPlain = colorSample();
+      comp12.render({ ...base, hslSaturation: [0, 0, 0, -1, 0, 0, 0, 0] }); const colorsHslSat = colorSample();
+      comp12.render({ ...base, hslHue: [0, 0, 0, 1, 0, 0, 0, 0] }); const colorsHslHue = colorSample();
+      comp12.render({ ...base, hslLuminance: [0, 0, 0, 1, 0, 0, 0, 0] }); const colorsHslLum = colorSample();
+      return { plain, wrapped, withMid, patternPlain, patternSharp, patternTexture, patternLut, flareBase, flareHalation, flareStreak, zoomCap, motionCap, motionFg,
         maskOnlyLast, maskOnlyInterior, maskOnlyHazePlain, maskOnlyHazeGuarded, debandLast, depthLast, hudLast, hudTopLeft, hudCenter,
         invertTopLeft, afterInvertTopLeft, trailFirst, trailSecond, trailSecondFrame, trailJump, invertWithTrail, trailAfterInvert,
         monoTL, monoTR, monoBL, monoBR, trailAfterMono,
-        greyPlain, greyWarm, greyCool, greyGain, greyLift, greyWarmLut, greyVibrance };
+        greyPlain, greyWarm, greyCool, greyGain, greyLift, greyWarmLut, greyVibrance, greyExposure,
+        zonesPlain, zonesWhites, zonesBlacks, zonesBlacksNeg, zonesDehaze, zonesCurve, zonesCurveRed, zonesRegions,
+        zonesShadow, zonesHighlight, zonesMid, lightroomMeta, colorsPlain, colorsHslSat, colorsHslHue, colorsHslLum };
     });
 
     // 1) Orientation: the DOM top-left quadrant of the source must stay top-left after the WebGL pass.
@@ -171,7 +205,9 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
     // 5) Stage 17: sharpen/clarity must act on FG too (old uScene-only code could not see this edge).
     const plainContrast = Math.abs(result.patternPlain.left[0] - result.patternPlain.right[0]);
     const sharpContrast = Math.abs(result.patternSharp.left[0] - result.patternSharp.right[0]);
+    const textureContrast = Math.abs(result.patternTexture.left[0] - result.patternTexture.right[0]);
     assert.ok(sharpContrast > plainContrast + 8, 'sharpen/clarity should increase FG-internal edge contrast: ' + plainContrast + ' -> ' + sharpContrast);
+    assert.ok(textureContrast > plainContrast + 5, 'Stage 40 texture adds fine local contrast: ' + plainContrast + ' -> ' + textureContrast);
     // 6) LUT affects the cut-out character (fg), not just uScene.
     assert.ok(Math.abs(result.patternLut.flat[0] - result.patternPlain.flat[0]) > 1, 'color LUT must grade FG too: ' + result.patternPlain.flat + ' -> ' + result.patternLut.flat);
     // 7) Halation and anamorphic streak must pick up light from FG and spill it outside its silhouette.
@@ -225,6 +261,36 @@ test('ProCompositor: WebGL top-left orientation, opaque sharp FG, Light Wrap con
     assert.ok(result.greyLift[0] > result.greyPlain[0] + 3, 'lift adds to the shadow range: ' + result.greyLift);
     assert.ok(result.greyWarmLut[0] > result.greyWarmLut[2] + 5, 'filmWarm LUT warms neutral grey: ' + result.greyWarmLut);
     assert.ok(Math.abs(result.greyVibrance[0] - result.greyPlain[0]) <= 2, 'vibrance keeps neutral grey neutral: ' + result.greyVibrance);
+    // 14) Stage 40: Lightroom/Adobe Develop controls.
+    assert.ok(result.greyExposure[0] > result.greyPlain[0] + 20, 'exposureEv +1 brightens the frame: ' + result.greyPlain + ' -> ' + result.greyExposure);
+    assert.ok(result.zonesWhites.light[0] > result.zonesPlain.light[0] + 5 && Math.abs(result.zonesWhites.dark[0] - result.zonesPlain.dark[0]) <= 2,
+      'whites move only the bright zone: ' + JSON.stringify(result.zonesWhites) + ' vs ' + JSON.stringify(result.zonesPlain));
+    assert.ok(result.zonesBlacks.dark[0] > result.zonesPlain.dark[0] + 4 && Math.abs(result.zonesBlacks.mid[0] - result.zonesPlain.mid[0]) <= 2,
+      'positive blacks lift deep tones without moving middle grey: ' + JSON.stringify(result.zonesBlacks));
+    assert.ok(result.zonesBlacksNeg.dark[0] < result.zonesPlain.dark[0] - 4, 'negative blacks deepen the frame: ' + JSON.stringify(result.zonesBlacksNeg));
+    assert.ok(result.zonesDehaze.dark[0] < result.zonesPlain.dark[0] - 8 && result.zonesDehaze.light[0] >= result.zonesPlain.light[0] - 2,
+      'positive dehaze expands contrast from the dark end: ' + JSON.stringify(result.zonesDehaze));
+    assert.ok(result.zonesCurve.dark[0] < result.zonesPlain.dark[0] - 5 && result.zonesCurve.light[0] > result.zonesPlain.light[0] + 10,
+      'point tone curve applies a display-space S curve: ' + JSON.stringify(result.zonesCurve));
+    assert.ok(result.zonesCurveRed.mid[0] < result.zonesCurveRed.mid[1] - 20, 'red channel curve affects only R: ' + result.zonesCurveRed.mid);
+    assert.ok(result.zonesRegions.light[0] > result.zonesPlain.light[0] + 10 && Math.abs(result.zonesRegions.dark[0] - result.zonesPlain.dark[0]) <= 3,
+      'highlights region lifts the bright end only: ' + JSON.stringify(result.zonesRegions));
+    assert.ok(result.zonesShadow.dark[2] > result.zonesShadow.dark[0] + 15 && result.zonesShadow.light[2] === result.zonesShadow.light[0],
+      'shadow colour wheel tints dark tones cool without touching highs: ' + JSON.stringify(result.zonesShadow));
+    assert.ok(result.zonesHighlight.light[0] > result.zonesHighlight.light[2] + 15, 'highlight colour wheel warms light tones: ' + JSON.stringify(result.zonesHighlight));
+    assert.ok(result.zonesMid.mid[1] > result.zonesMid.mid[0] + 15 && result.zonesMid.mid[1] > result.zonesMid.mid[2] + 15,
+      'midtone colour wheel tints middle grey: ' + JSON.stringify(result.zonesMid));
+    const greenPlain = result.colorsPlain.green;
+    assert.ok(Math.abs(result.colorsHslSat.green[0] - result.colorsHslSat.green[1]) <= 3 && Math.abs(result.colorsHslSat.green[1] - result.colorsHslSat.green[2]) <= 3,
+      'HSL mixer desaturates the green band: ' + greenPlain + ' -> ' + result.colorsHslSat.green);
+    assert.ok(near(rgb(result.colorsHslSat.red), rgb(result.colorsPlain.red), 2) && near(rgb(result.colorsHslSat.blue), rgb(result.colorsPlain.blue), 2),
+      'HSL mixer leaves other colour bands alone');
+    assert.ok(result.colorsHslHue.green[2] > greenPlain[2] + 20, 'HSL hue rotates green towards aqua: ' + greenPlain + ' -> ' + result.colorsHslHue.green);
+    assert.ok(result.colorsHslLum.green[1] > greenPlain[1] + 20, 'HSL luminance brightens the green band: ' + greenPlain + ' -> ' + result.colorsHslLum.green);
+    assert.equal(result.lightroomMeta.displayActive, true);
+    assert.equal(result.lightroomMeta.toneCurve, true);
+    assert.equal(result.lightroomMeta.hsl, true);
+    assert.equal(result.lightroomMeta.colorGrade, true);
   } finally {
     if (browser) await browser.close();
     await new Promise<void>(resolve => server.close(() => resolve()));

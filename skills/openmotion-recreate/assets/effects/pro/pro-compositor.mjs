@@ -6,10 +6,13 @@
  *        c.setForeground(fgPngWithAlpha); c.render({ time, mix, zoom, rotate, shakeX, shakeY,
  *        chroma, distort, bloomThreshold, bloomKnee, bloomRadius, bloomIntensity, wrapSize,
  *        wrapIntensity, wrapTint, wrapMode, contrast, saturation, vignette, grain });
+ * Stage 40 adds a Lightroom/Adobe-style Develop stack (exposureEv, whites/blacks, dehaze/texture,
+ * toneCurve + RGB channel curves, 8-band HSL mixer, 3-way Color Grading with blending/balance).
  * Motion blur is derived from the delta of zoom/rotate/shake between consecutive render() calls;
  * pass `motionBlur:false` to disable, or `cameraDelta:{zoom,rotate,shakeX,shakeY,samples}` to override. */
 
 import { depthOfFieldPx } from './pro-math.mjs';
+import { buildToneCurveLut, normalizeToneCurves, normalizeHslBand, normalizeColorWheel, isColorWheelActive, normalizeCurveRegions } from './pro-color.mjs';
 
 const VERT = `#version 300 es
 in vec2 aPos; out vec2 vUv;
@@ -114,6 +117,13 @@ uniform float uContrast, uSaturation, uVignette, uGrain, uTime;
 uniform float uTemperature, uTint, uHighlights, uShadows, uVibrance, uHueShift;
 uniform float uGradeActive;
 uniform vec3 uLift, uGamma, uGain, uSplitShadow, uSplitHighlight;
+uniform float uExposureEv, uWhites, uBlacks, uDehaze, uTextureStrength;
+uniform float uDisplayGradeActive, uCurveRegionActive, uToneCurveActive, uHslActive, uColorGradeActive;
+uniform float uColorGradeBlending, uColorGradeBalance;
+uniform vec4 uCurveRegions;
+uniform float uHslHue[8], uHslSat[8], uHslLum[8];
+uniform vec3 uColorGradeShadow, uColorGradeMidtone, uColorGradeHighlight;
+uniform sampler2D uToneCurve;
 uniform float uTrailAmount, uTrailGain;
 uniform vec2 uTrailShift;
 uniform sampler2D uTrail;
@@ -123,6 +133,26 @@ vec3 screenBlend(vec3 a, vec3 b) { return 1.0 - (1.0 - clamp(a, 0.0, 1.0)) * (1.
 float crispA(float a) { float t = smoothstep(0.16, 0.72, clamp(a, 0.0, 1.0)); return mix(clamp(a, 0.0, 1.0), t, clamp(uAlphaCrisp, 0.0, 1.0)); }
 vec3 rgb2hsv(vec3 c) { vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0); vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g)); vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r)); float d = q.x - min(q.w, q.y); float e = 1.0e-10; return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x); }
 vec3 hsv2rgb(vec3 c) { vec3 p = abs(fract(c.xxx + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0); return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y); }
+float hslBandWeight(float hue, float center, float width) {
+  float d = abs(mod(hue - center + 180.0, 360.0) - 180.0);
+  return max(0.0, 1.0 - d / width);
+}
+float toneRegionWeight(float l, float center, float sigma) {
+  float z = (l - center) / sigma;
+  return exp(-0.5 * z * z);
+}
+float toneCurveAt(int row, float x) {
+  return texture(uToneCurve, vec2((clamp(x, 0.0, 1.0) * 255.0 + 0.5) / 256.0, (float(row) + 0.5) / 4.0)).r;
+}
+void addColorWheel(inout vec3 col, vec3 wheel, float weight) {
+  float sat = clamp(wheel.y, 0.0, 1.0);
+  if (sat > 0.0001) {
+    vec3 tint = hsv2rgb(vec3(fract(wheel.x / 360.0), sat, 1.0));
+    tint -= vec3(dot(tint, vec3(0.2126, 0.7152, 0.0722)));
+    col += tint * weight * 0.35;
+  }
+  col *= 1.0 + clamp(wheel.z, -1.0, 1.0) * weight * 0.30;
+}
 vec3 softLight(vec3 a, vec3 b) {
   vec3 lo = 2.0 * a * b + a * a * (1.0 - 2.0 * b);
   vec3 hi = sqrt(a) * (2.0 * b - 1.0) + 2.0 * a * (1.0 - b);
@@ -307,6 +337,13 @@ void main() {
     vec3 sw = compositeAt(uv + vec2(0.012, 0.0)) + compositeAt(uv - vec2(0.012, 0.0)) + compositeAt(uv + vec2(0.0, 0.012)) + compositeAt(uv - vec2(0.0, 0.012));
     col += (col - sw * 0.25) * uClarity * 1.1;
   }
+  // Lightroom-style Texture: finer, luminance-only local contrast (Clarity uses a wider radius).
+  if (uTextureStrength != 0.0) {
+    vec3 tw = compositeAt(uv + vec2(0.003, 0.0)) + compositeAt(uv - vec2(0.003, 0.0)) + compositeAt(uv + vec2(0.0, 0.003)) + compositeAt(uv - vec2(0.0, 0.003));
+    float tl = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    float ta = dot(tw * 0.25, vec3(0.2126, 0.7152, 0.0722));
+    col += vec3(tl - ta) * uTextureStrength * 1.2;
+  }
   if (uHalation > 0.0) {
     vec3 hsum = vec3(0.0);
     for (int i = 0; i < 8; i++) { float ha = float(i) * 0.785398; vec3 hs = compositeAt(uv + vec2(cos(ha), sin(ha)) * 0.009); hsum += vec3(max(dot(hs, vec3(0.2126, 0.7152, 0.0722)) - 0.92, 0.0)); }
@@ -338,6 +375,7 @@ void main() {
   col = max(col, 0.0);
   col = col / (1.0 + col * 0.35);
   col = min(col, vec3(0.8)) + 0.2 * (1.0 - exp(-max(col - 0.8, 0.0) * 2.4));
+  if (abs(uExposureEv) > 0.0001) col *= exp2(uExposureEv);
   col = mix(col, col * col * (3.0 - 2.0 * col), uContrast);
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(luma), col, uSaturation);
@@ -354,11 +392,77 @@ void main() {
     col += uLift * (1.0 - smoothstep(0.0, 0.55, gradeLum)) * 0.5;
     col *= 1.0 + uHighlights * smoothstep(0.55, 1.0, gradeLum) * 0.35;
     col *= 1.0 + uShadows * (1.0 - smoothstep(0.0, 0.45, gradeLum)) * 0.35;
+    float zoneLum = pow(max(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0), 1.0 / 2.2);
+    col *= 1.0 + uWhites * smoothstep(0.62, 1.0, zoneLum) * 0.28;
+    col += vec3(uBlacks * (1.0 - smoothstep(0.0, 0.40, zoneLum)) * 0.012);
+    col = max(col, 0.0);
     float gradeSat = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);
     col = mix(vec3(gradeLum), col, 1.0 + uVibrance * (1.0 - smoothstep(0.0, 0.6, gradeSat)) * 0.7);
     if (abs(uHueShift) > 0.001) { vec3 hsvShift = rgb2hsv(clamp(col, 0.0, 4.0)); hsvShift.x = fract(hsvShift.x + uHueShift / 360.0); col = hsv2rgb(hsvShift); }
     gradeLum = dot(col, vec3(0.2126, 0.7152, 0.0722));
     col += uSplitShadow * (1.0 - smoothstep(0.0, 0.5, gradeLum)) * 0.25 + uSplitHighlight * smoothstep(0.45, 1.0, gradeLum) * 0.25;
+  }
+  // Stage 40: Lightroom/Adobe-style Develop stack in display-referred space.
+  // Dehaze -> parametric/point Tone Curve -> 8-band HSL Color Mixer -> 3-way Color Grading.
+  // Gated separately so legacy presets never pay for the gamma round-trip or the LUT.
+  if (uDisplayGradeActive > 0.5) {
+    vec3 disp = pow(max(col, 0.0), vec3(1.0 / 2.2));
+    if (uDehaze > 0.0001) {
+      float k = clamp(uDehaze, 0.0, 1.0);
+      disp = clamp((disp - vec3(0.09 * k)) / (1.0 - 0.12 * k), 0.0, 1.0);
+      float dl = dot(disp, vec3(0.2126, 0.7152, 0.0722));
+      disp = mix(vec3(dl), disp, 1.0 + 0.18 * k);
+    } else if (uDehaze < -0.0001) {
+      float k = clamp(-uDehaze, 0.0, 1.0);
+      disp = mix(disp, disp * 0.80 + vec3(0.16, 0.18, 0.20), 0.5 * k);
+    }
+    disp = clamp(disp, 0.0, 1.0);
+    if (uCurveRegionActive > 0.5) {
+      float l = dot(disp, vec3(0.2126, 0.7152, 0.0722));
+      float delta = uCurveRegions.x * toneRegionWeight(l, 0.12, 0.18)
+        + uCurveRegions.y * toneRegionWeight(l, 0.36, 0.16)
+        + uCurveRegions.z * toneRegionWeight(l, 0.68, 0.16)
+        + uCurveRegions.w * toneRegionWeight(l, 0.90, 0.14);
+      disp = clamp(disp + vec3(delta * 0.25), 0.0, 1.0);
+    }
+    if (uToneCurveActive > 0.5) {
+      disp = vec3(toneCurveAt(0, disp.r), toneCurveAt(0, disp.g), toneCurveAt(0, disp.b));
+      disp = vec3(toneCurveAt(1, disp.r), toneCurveAt(2, disp.g), toneCurveAt(3, disp.b));
+    }
+    if (uHslActive > 0.5) {
+      vec3 hsl = rgb2hsv(clamp(disp, 0.0, 1.0));
+      float hueDeg = hsl.x * 360.0;
+      float w0 = hslBandWeight(hueDeg, 0.0, 45.0), w1 = hslBandWeight(hueDeg, 30.0, 45.0);
+      float w2 = hslBandWeight(hueDeg, 60.0, 45.0), w3 = hslBandWeight(hueDeg, 120.0, 45.0);
+      float w4 = hslBandWeight(hueDeg, 180.0, 45.0), w5 = hslBandWeight(hueDeg, 240.0, 45.0);
+      float w6 = hslBandWeight(hueDeg, 270.0, 45.0), w7 = hslBandWeight(hueDeg, 300.0, 45.0);
+      float sumW = w0 + w1 + w2 + w3 + w4 + w5 + w6 + w7;
+      if (sumW > 0.0001) {
+        float hueShift = (w0 * uHslHue[0] + w1 * uHslHue[1] + w2 * uHslHue[2] + w3 * uHslHue[3]
+          + w4 * uHslHue[4] + w5 * uHslHue[5] + w6 * uHslHue[6] + w7 * uHslHue[7]) / sumW;
+        float satShift = (w0 * uHslSat[0] + w1 * uHslSat[1] + w2 * uHslSat[2] + w3 * uHslSat[3]
+          + w4 * uHslSat[4] + w5 * uHslSat[5] + w6 * uHslSat[6] + w7 * uHslSat[7]) / sumW;
+        float lumShift = (w0 * uHslLum[0] + w1 * uHslLum[1] + w2 * uHslLum[2] + w3 * uHslLum[3]
+          + w4 * uHslLum[4] + w5 * uHslLum[5] + w6 * uHslLum[6] + w7 * uHslLum[7]) / sumW;
+        float colorfulness = smoothstep(0.02, 0.18, hsl.y);
+        hsl.x = fract(hsl.x + colorfulness * hueShift * 30.0 / 360.0);
+        hsl.y = clamp(hsl.y * (1.0 + colorfulness * satShift), 0.0, 2.0);
+        hsl.z = clamp(hsl.z * (1.0 + colorfulness * lumShift * 0.55), 0.0, 4.0);
+        disp = hsv2rgb(hsl);
+      }
+    }
+    if (uColorGradeActive > 0.5) {
+      float l = dot(disp, vec3(0.2126, 0.7152, 0.0722));
+      float pivot = 0.5 - 0.20 * clamp(uColorGradeBalance, -1.0, 1.0);
+      float overlap = mix(0.16, 0.40, clamp(uColorGradeBlending, 0.0, 1.0));
+      float sw = 1.0 - smoothstep(pivot - overlap, pivot + 0.35 * overlap, l);
+      float hw = smoothstep(pivot - 0.35 * overlap, pivot + overlap, l);
+      float mw = 1.0 - smoothstep(0.0, overlap * 1.15, abs(l - pivot));
+      addColorWheel(disp, uColorGradeShadow, sw);
+      addColorWheel(disp, uColorGradeMidtone, mw);
+      addColorWheel(disp, uColorGradeHighlight, hw);
+    }
+    col = pow(clamp(disp, 0.0, 1.0), vec3(2.2));
   }
   // Applied to the already-composited bg+fg color (not to uScene).
   if (uColorLutPreset > 0.5) {
@@ -661,6 +765,11 @@ export class ProCompositor {
       contrast = 0.3, saturation = 1.05, vignette = 0.25, grain = 0.008,
       temperature = 0, tint = 0, highlights = 0, shadows = 0, vibrance = 0, hue = 0,
       lift = [0, 0, 0], gamma = [1, 1, 1], gain = [1, 1, 1], splitShadow = [0, 0, 0], splitHighlight = [0, 0, 0],
+      exposureEv = 0, whites = 0, blacks = 0, dehaze = 0, texture = 0,
+      toneCurve = null, toneCurveR = null, toneCurveG = null, toneCurveB = null, toneCurveRegions = [0, 0, 0, 0],
+      hslHue = null, hslSaturation = null, hslLuminance = null,
+      colorGradeShadow = [0, 0, 0], colorGradeMidtone = [0, 0, 0], colorGradeHighlight = [0, 0, 0],
+      colorGradeBlending = 0.5, colorGradeBalance = 0,
       wrapSize = 0.02, wrapIntensity = 0.5, wrapTint = [1, 1, 1], wrapMode = 'screen', motionBlur = true, motionBlurSamples = 14,
       dofFocusDistance = 0, dofBlurRadius = 0, dofAperture = 0, dofBgDepth = 1, exposure = 1, maskedBloom = true,
       scanlineStrength = 0, scanlineCount = 240, chromaBleed = 0, retroJitter = 0, vignetteWarmth = 0, blackLift = 0,
@@ -801,8 +910,19 @@ export class ProCompositor {
     const vibranceV = clampOpt(vibrance, -1, 1), hueV = clampOpt(hue, -180, 180);
     const liftV = vec3opt(lift, [0, 0, 0]), gammaV = vec3opt(gamma, [1, 1, 1]), gainV = vec3opt(gain, [1, 1, 1]);
     const splitShadowV = vec3opt(splitShadow, [0, 0, 0]), splitHighlightV = vec3opt(splitHighlight, [0, 0, 0]);
+    const exposureEvV = clampOpt(exposureEv, -5, 5), whitesV = clampOpt(whites, -1, 1), blacksV = clampOpt(blacks, -1, 1);
+    const dehazeV = clampOpt(dehaze, -1, 1), textureV = clampOpt(texture, -1, 1);
+    const curves = normalizeToneCurves({ toneCurve, toneCurveR, toneCurveG, toneCurveB });
+    const curveRegionsV = normalizeCurveRegions(toneCurveRegions);
+    const hslHueV = normalizeHslBand(hslHue), hslSatV = normalizeHslBand(hslSaturation), hslLumV = normalizeHslBand(hslLuminance);
+    const hslActive = [...hslHueV, ...hslSatV, ...hslLumV].some(v => Math.abs(v) > 1e-6);
+    const cgShadowV = normalizeColorWheel(colorGradeShadow), cgMidV = normalizeColorWheel(colorGradeMidtone), cgHighV = normalizeColorWheel(colorGradeHighlight);
+    const cgActive = [cgShadowV, cgMidV, cgHighV].some(isColorWheelActive);
+    const curveRegionsActive = curveRegionsV.some(v => Math.abs(v) > 1e-6);
+    const displayGradeActive = Boolean(dehazeV || curves.active || curveRegionsActive || hslActive || cgActive);
     const near = (v, target) => Math.abs(v - target) > 1e-6;
     const gradeActive = temperatureV !== 0 || tintV !== 0 || highlightsV !== 0 || shadowsV !== 0 || vibranceV !== 0 || hueV !== 0
+      || whitesV !== 0 || blacksV !== 0
       || [...liftV, ...splitShadowV, ...splitHighlightV].some(v => near(v, 0))
       || [...gammaV, ...gainV].some(v => near(v, 1));
     gl.uniform1f(f.uGradeActive, gradeActive ? 1 : 0);
@@ -811,6 +931,30 @@ export class ProCompositor {
     gl.uniform1f(f.uVibrance, vibranceV); gl.uniform1f(f.uHueShift, hueV);
     gl.uniform3f(f.uLift, ...liftV); gl.uniform3f(f.uGamma, ...gammaV); gl.uniform3f(f.uGain, ...gainV);
     gl.uniform3f(f.uSplitShadow, ...splitShadowV); gl.uniform3f(f.uSplitHighlight, ...splitHighlightV);
+    gl.uniform1f(f.uExposureEv, exposureEvV); gl.uniform1f(f.uWhites, whitesV); gl.uniform1f(f.uBlacks, blacksV);
+    gl.uniform1f(f.uDehaze, dehazeV); gl.uniform1f(f.uTextureStrength, textureV);
+    gl.uniform1f(f.uDisplayGradeActive, displayGradeActive ? 1 : 0);
+    gl.uniform1f(f.uCurveRegionActive, curveRegionsActive ? 1 : 0); gl.uniform1f(f.uToneCurveActive, curves.active ? 1 : 0);
+    gl.uniform1f(f.uHslActive, hslActive ? 1 : 0); gl.uniform1f(f.uColorGradeActive, cgActive ? 1 : 0);
+    gl.uniform1f(f.uColorGradeBlending, clampOpt(colorGradeBlending, 0, 1)); gl.uniform1f(f.uColorGradeBalance, clampOpt(colorGradeBalance, -1, 1));
+    gl.uniform4f(f.uCurveRegions, ...curveRegionsV);
+    gl.uniform1fv(f.uHslHue, new Float32Array(hslHueV)); gl.uniform1fv(f.uHslSat, new Float32Array(hslSatV)); gl.uniform1fv(f.uHslLum, new Float32Array(hslLumV));
+    gl.uniform3f(f.uColorGradeShadow, ...cgShadowV); gl.uniform3f(f.uColorGradeMidtone, ...cgMidV); gl.uniform3f(f.uColorGradeHighlight, ...cgHighV);
+    if (curves.active) {
+      if (!this.toneCurveTexture) {
+        this.toneCurveTexture = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE10); gl.bindTexture(gl.TEXTURE_2D, this.toneCurveTexture);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      }
+      if (this.toneCurveSignature !== curves.signature) {
+        gl.activeTexture(gl.TEXTURE10); gl.bindTexture(gl.TEXTURE_2D, this.toneCurveTexture);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, buildToneCurveLut(curves));
+        this.toneCurveSignature = curves.signature;
+      }
+      this.bind(10, this.toneCurveTexture, f.uToneCurve);
+    }
     gl.uniform1f(f.uGrain, grain); gl.uniform1f(f.uTime, time);
     this.bind(9, this.trailRead.texture, f.uTrail);
     gl.uniform1f(f.uTrailAmount, trailApplied);
@@ -839,6 +983,8 @@ export class ProCompositor {
       depth: Boolean(this.hasDepth && this.tex[4]), hud: Boolean(this.hasHud && this.tex[5]), debandStrength: Number(debandStrength),
       trail: { requested: trailAmount, applied: trailApplied, gain: Math.max(0, Math.min(1, Number(trailGain) || 0)), reset: trailOn ? trailReset : null },
       invert: invertAmount, mono: { impact: monoAmount, threshold: monoThresholdValue },
+      grading: { exposureEv: exposureEvV, whites: whitesV, blacks: blacksV, dehaze: dehazeV, texture: textureV,
+        toneCurve: curves.active, curveRegions: curveRegionsActive, hsl: hslActive, colorGrade: cgActive, displayActive: displayGradeActive },
       zoomBlur: zoomInfo, radialBlur: Math.max(0, Number(radialBlur) || 0), motionBlur: { requestedShiftPx: Number(motionInfo.rawShiftPx.toFixed(4)), appliedShiftPx: Number(motionInfo.appliedShiftPx.toFixed(4)),
         maxPx: blurBudget, samples } };
   }

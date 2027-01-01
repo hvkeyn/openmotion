@@ -2,6 +2,7 @@
  * Each preset: { id, title, description, duration, evaluate(progress, {width,height}, overrides) } -> render options.
  * `overrides` (from pro-healer / healPresetOverrides) are multipliers/offsets applied to the preset output. */
 import { EASES, shakeSample, clamp01 } from './pro-math.mjs';
+import { normalizeToneCurve } from './pro-color.mjs';
 
 const wrapBase = { wrapSize: 0.02, wrapTint: [0.8, 0.95, 1], wrapMode: 'screen' };
 const gradeBase = { contrast: 0.3, saturation: 1.06, vignette: 0.25, grain: 0.008 };
@@ -57,6 +58,25 @@ export function applyPresetOverrides(options, o = {}) {
     if (Array.isArray(o[k]) && o[k].length >= 3 && o[k].slice(0, 3).every(v => Number.isFinite(Number(v)))) out[k] = o[k].slice(0, 3).map(Number);
   }
   if (typeof o.colorLutPreset === 'string') out.colorLutPreset = o.colorLutPreset;
+  // Stage 40: Lightroom/Adobe-style absolute grading fields. Values keep the same
+  // normalised units as ProCompositor; see help/color-systems.md for slider mapping.
+  for (const k of ['exposureEv', 'whites', 'blacks', 'dehaze', 'texture', 'colorGradeBlending', 'colorGradeBalance']) {
+    if (o[k] !== undefined && Number.isFinite(Number(o[k]))) out[k] = Number(o[k]);
+  }
+  if (Array.isArray(o.toneCurveRegions) && o.toneCurveRegions.length >= 4
+    && o.toneCurveRegions.slice(0, 4).every(v => Number.isFinite(Number(v)))) out.toneCurveRegions = o.toneCurveRegions.slice(0, 4).map(Number);
+  for (const k of ['hslHue', 'hslSaturation', 'hslLuminance']) {
+    if (Array.isArray(o[k]) && o[k].length >= 8 && o[k].slice(0, 8).every(v => Number.isFinite(Number(v)))) out[k] = o[k].slice(0, 8).map(Number);
+  }
+  for (const k of ['colorGradeShadow', 'colorGradeMidtone', 'colorGradeHighlight']) {
+    if (Array.isArray(o[k]) && o[k].length >= 3 && o[k].slice(0, 3).every(v => Number.isFinite(Number(v)))) out[k] = o[k].slice(0, 3).map(Number);
+  }
+  for (const k of ['toneCurve', 'toneCurveR', 'toneCurveG', 'toneCurveB']) {
+    if (o[k] !== undefined) {
+      const curve = normalizeToneCurve(o[k]);
+      if (curve) out[k] = curve;
+    }
+  }
   // A finished master sometimes needs the animated look without any synthetic
   // film grain: grainAdd/grainMul let a timeline switch it off per preset
   // instead of baking noise into clean line art or causing bloom speckle.
@@ -420,6 +440,18 @@ export const PRO_PRESETS = {
         contrast: 0.36, saturation: 1.14, exposure: 0.97, vignette: 0.3, grain: 0.006, blackLift: 0.0,
         halation: 0.32, anamorphicStreak: 0.22, sharpenStrength: 0.26, clarity: 0.22, debandStrength: 0.25,
         colorLutPreset: 'coldSteel', wrapIntensity: 0.5, wrapSize: 0.024, wrapTint: [0.65, 0.95, 1.0], wrapMode: 'screen',
+      }, overrides);
+    },
+  },
+  neutral: {
+    id: 'neutral', title: 'Neutral Grade Base',
+    description: 'No baked look: identity camera, contrast, saturation and grain for building Lightroom-style grades with timeline overrides.',
+    duration: 2.0,
+    evaluate(p, _ctx = {}, overrides = {}) {
+      return applyPresetOverrides({
+        zoom: 1, rotate: 0, shakeX: 0, shakeY: 0, chroma: 0, distort: 0,
+        bloomThreshold: 0.7, bloomKnee: 0.2, bloomRadius: 1, bloomIntensity: 0, contrast: 0, saturation: 1,
+        vignette: 0, grain: 0, ...wrapBase, wrapIntensity: 0, wrapSize: 0.02, colorLutPreset: 'none',
       }, overrides);
     },
   },

@@ -451,7 +451,7 @@ export async function runPipeline(config) {
     }
     video = slicePath;
   }
-  for (const file of ['pro-math.mjs', 'pro-compositor.mjs', 'pro-presets.mjs', 'pro-effects.mjs', 'pro-audio.mjs', 'pro-qa.mjs', 'pro-healer.mjs', 'pro-flow.mjs']) copyFileSync(path.join(HERE, file), path.join(metaDir, file));
+  for (const file of ['pro-math.mjs', 'pro-color.mjs', 'pro-compositor.mjs', 'pro-presets.mjs', 'pro-effects.mjs', 'pro-audio.mjs', 'pro-qa.mjs', 'pro-healer.mjs', 'pro-flow.mjs']) copyFileSync(path.join(HERE, file), path.join(metaDir, file));
   copyFileSync(path.join(REPO, 'node_modules/gsap/dist/gsap.min.js'), path.join(metaDir, 'gsap.min.js'));
   const cli = process.env.HYPERFRAMES_CLI || path.join(REPO, 'node_modules/hyperframes/bin/hyperframes.mjs');
   const probe = JSON.parse(spawnSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,bit_rate:format=duration,bit_rate', '-of', 'json', video], { encoding: 'utf8' }).stdout || '{}');
